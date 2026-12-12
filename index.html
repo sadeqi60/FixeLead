@@ -43,7 +43,7 @@
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=16";
+    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=17";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");
@@ -56,11 +56,13 @@
       { key: "tracts_meta", url: base + "connectome_tracts.json", kind: "json" },
       { key: "atlas_catalog", url: base + "atlases/catalog.json", kind: "json" },
       { key: "mri_meta", url: base + "mri_subcortex.json", kind: "json" },
+      { key: "mri_cb_meta", url: base + "mri_cerebellum.json", kind: "json" },
       { key: "brain_meta", url: base + "brain_shell.json", kind: "json" },
       { key: "mni_ref_meta", url: base + "mni_ref_2mm.json", kind: "json" },
       { key: "meshes_bin", url: base + "atlas_meshes.bin", kind: "bin" },
       { key: "tracts_bin", url: base + "connectome_tracts.bin", kind: "bin" },
       { key: "mri_bin", url: base + "mri_subcortex.bin", kind: "bin" },
+      { key: "mri_cb_bin", url: base + "mri_cerebellum.bin", kind: "bin" },
       { key: "brain_bin", url: base + "brain_shell.bin", kind: "bin" },
       { key: "mni_ref_bin", url: base + "mni_ref_2mm.bin", kind: "bin" },
     ];
@@ -88,6 +90,59 @@
             statusEl.textContent = `Loaded ${done} / ${files.length} Fixelead payloads…`;
           })
         );
+
+        // Merge 7T Subcortex + 7T Cerebellum into one seamless 0.8 mm MNI volume
+        // covering X:[-58,+58], Y:[-92,+26.4], Z:[-60,+25.6] so BOTH subcortical (STN/GPi/Vim)
+        // and cerebellar (Dentate/Ataxia) leads sit dead-center in all 7T slices without edge cutoff.
+        if (state.mri_meta && state.mri_bin && state.mri_cb_meta && state.mri_cb_bin) {
+          const sp = 0.8;
+          const ox = -58.0, oy = -92.0, oz = -60.0;
+          const nx = 146, ny = 149, nz = 108;
+          const merged = new Uint8Array(nx * ny * nz);
+          const subU8 = new Uint8Array(state.mri_bin.buffer, state.mri_bin.byteOffset, state.mri_bin.byteLength);
+          const cbU8 = new Uint8Array(state.mri_cb_bin.buffer, state.mri_cb_bin.byteOffset, state.mri_cb_bin.byteLength);
+          const [snx, sny, snz] = state.mri_meta.shape;
+          const [sox, soy, soz] = state.mri_meta.origin;
+          const [ssx, ssy, ssz] = state.mri_meta.spacing;
+          const [cnx, cny, cnz] = state.mri_cb_meta.shape;
+          const [cox, coy, coz] = state.mri_cb_meta.origin;
+          const [csx, csy, csz] = state.mri_cb_meta.spacing;
+
+          for (let ix = 0; ix < nx; ix++) {
+            const wx = ox + ix * sp;
+            const sxi = Math.round((wx - sox) / ssx);
+            const cxi = Math.round((wx - cox) / csx);
+            const inSX = sxi >= 0 && sxi < snx;
+            const inCX = cxi >= 0 && cxi < cnx;
+            if (!inSX && !inCX) continue;
+            for (let iy = 0; iy < ny; iy++) {
+              const wy = oy + iy * sp;
+              const syi = Math.round((wy - soy) / ssy);
+              const cyi = Math.round((wy - coy) / csy);
+              const inSXY = inSX && syi >= 0 && syi < sny;
+              const inCXY = inCX && cyi >= 0 && cyi < cny;
+              if (!inSXY && !inCXY) continue;
+              const rowBase = (ix * ny + iy) * nz;
+              const sBase = inSXY ? (sxi * sny + syi) * snz : -1;
+              const cBase = inCXY ? (cxi * cny + cyi) * cnz : -1;
+              for (let iz = 0; iz < nz; iz++) {
+                const wz = oz + iz * sp;
+                let v = 0;
+                if (sBase >= 0) {
+                  const szi = Math.round((wz - soz) / ssz);
+                  if (szi >= 0 && szi < snz) v = subU8[sBase + szi];
+                }
+                if (v === 0 && cBase >= 0) {
+                  const czi = Math.round((wz - coz) / csz);
+                  if (czi >= 0 && czi < cnz) v = cbU8[cBase + czi];
+                }
+                merged[rowBase + iz] = v;
+              }
+            }
+          }
+          state.mri_meta = { shape: [nx, ny, nz], origin: [ox, oy, oz], spacing: [sp, sp, sp], dtype: "uint8" };
+          state.mri_bin = new DataView(merged.buffer);
+        }
 
         const listeners = new Map();
         const model = {

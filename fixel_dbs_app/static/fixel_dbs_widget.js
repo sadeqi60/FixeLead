@@ -313,6 +313,7 @@ function render({ model, el }) {
   leads.forEach(normalizeActiveContacts);
 
   let activeLeadIdx = 0;
+  let selectedContactId = null;
   let activeTab = "patient";
   let showSlices2D = false;
   let showSlices3D = { axial: false, coronal: false, sagittal: false };
@@ -467,23 +468,20 @@ function render({ model, el }) {
   contactCtx.addEventListener("click", (e) => {
     e.stopPropagation();
     if (e.target.closest("[data-ctx-close]")) { closeContactCtx(); return; }
-    const rowBtn = e.target.closest("[data-nr-idx]");
-    if (!rowBtn || !activeContactCtxData) return;
-    const idx = parseInt(rowBtn.dataset.nrIdx, 10);
-    const nr = activeContactCtxData.nearRois[idx];
-    if (!nr) return;
-    if (nr.entry) {
-      visibleStructCodes.add(nr.entry.meta.code);
-      nr.entry.mesh.visible = true;
+    if (!activeContactCtxData) return;
+    const { lead, contactId, cPos, nearRois } = activeContactCtxData;
+    selectedContactId = contactId;
+    if (e.target.closest("[data-pin-summary]")) {
+      toggleContactDistanceSummaryAnnotation(lead, contactId, cPos, nearRois);
+      closeContactCtx();
+      return;
     }
-    const { lead, contactId, cPos } = activeContactCtxData;
-    addAnnotation({
-      pos3D: cPos,
-      pos3DEnd: nr.closestPt,
-      color: nr.color,
-      text: `${lead.label} ${contactId} ↔ ${nr.name} (${nr.hemi}): ${nr.distMm.toFixed(2)} mm`,
-    });
-    updateAnnotationsScreen();
+    const rowBtn = e.target.closest("[data-nr-idx]");
+    if (!rowBtn) return;
+    const idx = parseInt(rowBtn.dataset.nrIdx, 10);
+    const nr = nearRois[idx];
+    if (!nr) return;
+    toggleContactDistanceAnnotation(lead, contactId, cPos, nr);
     closeContactCtx();
   });
   root.addEventListener("pointerdown", (e) => {
@@ -707,9 +705,9 @@ function render({ model, el }) {
   const annSvg = root.querySelector("#fdbs-ann-svg");
   const annNodes = new Map(); // id -> { card, line, dot }
 
-  function addAnnotation({ pos3D, pos3DEnd = null, color, text, ox = 56, oy = -48, fontSize = 13 }) {
+  function addAnnotation({ pos3D, pos3DEnd = null, color, text, ox = 56, oy = -48, fontSize = 13, meta = null }) {
     const id = `ann_${annIdSeq++}`;
-    const ann = { id, pos3D: [...pos3D], pos3DEnd: pos3DEnd ? [...pos3DEnd] : null, ox, oy, color: color || "#FA4616", text, fontSize };
+    const ann = { id, pos3D: [...pos3D], pos3DEnd: pos3DEnd ? [...pos3DEnd] : null, ox, oy, color: color || "#FA4616", text, fontSize, meta };
     annotations.push(ann);
 
     const card = document.createElement("div");
@@ -781,24 +779,36 @@ function render({ model, el }) {
 
     const txtEl = card.querySelector(".fdbs-ann-text");
     txtEl.addEventListener("input", () => { ann.text = txtEl.textContent || ""; });
-    txtEl.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    // Drag card to reposition freely
-    let dragging = false, startX = 0, startY = 0, baseOx = 0, baseOy = 0;
+    let pointerDown = false, dragging = false, startX = 0, startY = 0, baseOx = 0, baseOy = 0;
     card.addEventListener("pointerdown", (e) => {
-      if (e.target === txtEl || e.target.closest("button")) return;
+      if (e.target.closest("button")) return;
       e.stopPropagation();
-      dragging = true;
+      pointerDown = true;
+      dragging = false;
       startX = e.clientX; startY = e.clientY;
       baseOx = ann.ox; baseOy = ann.oy;
-      card.setPointerCapture(e.pointerId);
+      if (e.target !== txtEl) {
+        dragging = true;
+        card.setPointerCapture(e.pointerId);
+      }
     });
     card.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragging && Math.hypot(dx, dy) > 4) {
+        dragging = true;
+        if (document.activeElement === txtEl) txtEl.blur();
+        try { card.setPointerCapture(e.pointerId); } catch (_) {}
+      }
       if (!dragging) return;
-      ann.ox = baseOx + (e.clientX - startX);
-      ann.oy = baseOy + (e.clientY - startY);
+      ann.ox = baseOx + dx;
+      ann.oy = baseOy + dy;
+      updateAnnotationsScreen();
     });
-    card.addEventListener("pointerup", () => { dragging = false; });
+    card.addEventListener("pointerup", () => { pointerDown = false; dragging = false; });
+    card.addEventListener("pointercancel", () => { pointerDown = false; dragging = false; });
 
     card.querySelector('[data-act="sm"]').addEventListener("click", (e) => {
       e.stopPropagation();
@@ -829,6 +839,67 @@ function render({ model, el }) {
       annNodes.delete(id);
     }
     annotations = annotations.filter((a) => a.id !== id);
+    if (activeTab === "localization") renderSidebar();
+  }
+
+  function findContactAnnotation(leadId, contactId, kind, roiId = null) {
+    return annotations.find((a) =>
+      a.meta &&
+      a.meta.kind === kind &&
+      a.meta.leadId === leadId &&
+      a.meta.contactId === contactId &&
+      (roiId === null || a.meta.roiId === roiId)
+    );
+  }
+
+  function toggleContactDistanceAnnotation(lead, contactId, cPos, nr) {
+    const existing = findContactAnnotation(lead.id, contactId, "contact_dist", nr.id);
+    if (existing) {
+      removeAnnotation(existing.id);
+      return false;
+    }
+    if (nr.entry) {
+      visibleStructCodes.add(structKey(nr.entry.meta));
+      nr.entry.mesh.visible = true;
+    }
+    const offsetIdx = annotations.filter((a) => a.meta?.leadId === lead.id).length;
+    addAnnotation({
+      pos3D: cPos,
+      pos3DEnd: nr.closestPt,
+      color: nr.color,
+      ox: 58 + (offsetIdx % 3) * 18,
+      oy: -52 - (offsetIdx % 3) * 26,
+      text: `${lead.label} ${contactId} ↔ ${nr.name} (${nr.hemi}): ${nr.distMm.toFixed(2)} mm`,
+      meta: { kind: "contact_dist", leadId: lead.id, contactId, roiId: nr.id, roiCode: nr.code },
+    });
+    updateAnnotationsScreen();
+    if (activeTab === "localization") renderSidebar();
+    return true;
+  }
+
+  function toggleContactDistanceSummaryAnnotation(lead, contactId, cPos, nearRois) {
+    const existing = findContactAnnotation(lead.id, contactId, "contact_dist_summary", null);
+    if (existing) {
+      removeAnnotation(existing.id);
+      return false;
+    }
+    const top = (nearRois || findClosestNonActivatedROIs(cPos, 3)).slice(0, 3);
+    const shortLead = lead.id === "left" ? "L" : "R";
+    const summaryText = top.length
+      ? `${shortLead} · ${contactId} Distances — ` + top.map((nr) => `${nr.code}(${nr.hemi}): ${nr.distMm.toFixed(2)} mm`).join(" | ")
+      : `${shortLead} · ${contactId}: No nearby non-activated ROIs`;
+    const offsetIdx = annotations.filter((a) => a.meta?.leadId === lead.id).length;
+    addAnnotation({
+      pos3D: cPos,
+      color: lead.color,
+      ox: 58 + (offsetIdx % 3) * 18,
+      oy: -52 - (offsetIdx % 3) * 26,
+      text: summaryText,
+      meta: { kind: "contact_dist_summary", leadId: lead.id, contactId },
+    });
+    updateAnnotationsScreen();
+    if (activeTab === "localization") renderSidebar();
+    return true;
   }
 
   function clearAllAnnotations() {
@@ -1473,6 +1544,7 @@ function render({ model, el }) {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
+        canvas.style.aspectRatio = `${w} / ${h}`;
       }
       const ctx = canvas.getContext("2d");
       const imgData = ctx.createImageData(w, h);
@@ -1854,9 +1926,46 @@ function render({ model, el }) {
 
   let qcInspector = null;
 
+  function syncContactAnnotationsToLeads() {
+    for (const ann of annotations) {
+      if (!ann.meta || !ann.meta.leadId || !ann.meta.contactId) continue;
+      const ld = leads.find((l) => l.id === ann.meta.leadId);
+      if (!ld) continue;
+      const { list } = getLeadContacts(ld);
+      const cObj = list.find((c) => c.id === ann.meta.contactId);
+      if (!cObj) continue;
+      ann.pos3D = [...cObj.center];
+      if (ann.meta.kind === "contact_dist" && ann.pos3DEnd) {
+        const d = Math.hypot(
+          ann.pos3D[0] - ann.pos3DEnd[0],
+          ann.pos3D[1] - ann.pos3DEnd[1],
+          ann.pos3D[2] - ann.pos3DEnd[2]
+        );
+        ann.text = ann.text.replace(/:\s*[\d.]+\s*mm$/, `: ${d.toFixed(2)} mm`);
+        const node = annNodes.get(ann.id);
+        if (node) {
+          const txtEl = node.card.querySelector(".fdbs-ann-text");
+          if (txtEl && document.activeElement !== txtEl) txtEl.textContent = ann.text;
+        }
+      } else if (ann.meta.kind === "contact_dist_summary") {
+        const top = findClosestNonActivatedROIs(ann.pos3D, 3);
+        const shortLead = ld.id === "left" ? "L" : "R";
+        ann.text = top.length
+          ? `${shortLead} · ${ann.meta.contactId} Distances — ` + top.map((nr) => `${nr.code}(${nr.hemi}): ${nr.distMm.toFixed(2)} mm`).join(" | ")
+          : `${shortLead} · ${ann.meta.contactId}: No nearby non-activated ROIs`;
+        const node = annNodes.get(ann.id);
+        if (node) {
+          const txtEl = node.card.querySelector(".fdbs-ann-text");
+          if (txtEl && document.activeElement !== txtEl) txtEl.textContent = ann.text;
+        }
+      }
+    }
+  }
+
   function updateAll(syncToPython = false) {
     rebuildLeads3D();
     rebuildStereotacticHandles();
+    syncContactAnnotationsToLeads();
     computeLocalizationAndConnectomics(syncToPython);
     updateMRISlices();
     if (qcInspector) qcInspector.refreshIfOpen();
@@ -2413,7 +2522,10 @@ function render({ model, el }) {
     if (activeTab === "localization") {
       const lead = leads[activeLeadIdx];
       const activeSet = new Set(normalizeActiveContacts(lead));
-      const { spec } = getLeadContacts(lead);
+      const { spec, list: contactList } = getLeadContacts(lead);
+      if (!selectedContactId || !contactList.some((c) => c.id === selectedContactId)) {
+        selectedContactId = lead.activeContacts[0] || (contactList[0] ? contactList[0].id : "C0");
+      }
       const ac = getActiveLeadCentroid(lead);
 
       // Build visual electrode contact matrix (proximal C3 top -> distal C0 bottom)
@@ -2467,6 +2579,65 @@ function render({ model, el }) {
         <div class="fdbs-slider-row"><span class="fdbs-math">r<sub>VTA</sub> (mm)</span><input type="range" id="s-vta" min="0.8" max="5.5" step="0.1" value="${lead.vtaRadiusMm}"/><span class="fdbs-val" id="v-vta">${lead.vtaRadiusMm.toFixed(1)} mm</span></div>
       `;
       tabBody.appendChild(ctrlCard);
+
+      // Interconnected Selected Contact Distance Annotations Card (matches CerebelFixel)
+      const selCObj = contactList.find((c) => c.id === selectedContactId) || contactList[0];
+      const selCPos = selCObj ? selCObj.center : ac;
+      const selNearRois = findClosestNonActivatedROIs(selCPos, 4);
+      const hasDistSummary = Boolean(findContactAnnotation(lead.id, selectedContactId, "contact_dist_summary", null));
+      const leadAnnCount = annotations.filter((a) => a.meta?.leadId === lead.id && a.meta?.contactId === selectedContactId).length;
+
+      const annCard = document.createElement("div");
+      annCard.className = "fdbs-card";
+      annCard.innerHTML = `
+        <div class="fdbs-card-title">
+          <span>Contact Distance Annotations (${lead.id === "left" ? "L" : "R"} · ${selectedContactId})</span>
+          ${leadAnnCount > 0 ? `<button class="fdbs-btn" id="fdbs-clear-c-anns" style="padding:2px 8px;font-size:10.5px;">Clear (${leadAnnCount})</button>` : `<span style="font-size:10.5px;color:var(--muted);">3D Synced</span>`}
+        </div>
+        <div class="fdbs-row" style="gap:4px;flex-wrap:wrap;">
+          ${contactList.map((c) => `<button class="fdbs-btn ${c.id === selectedContactId ? "active" : ""}" data-ann-cid="${c.id}" style="padding:3px 7px;font-size:11px;">${c.id}</button>`).join("")}
+        </div>
+        <div class="fdbs-row" style="gap:6px;">
+          <button class="fdbs-btn ${hasDistSummary ? "active" : ""}" id="fdbs-pin-contact-dist-sum" style="flex:1;font-size:11.5px;white-space:nowrap;">${hasDistSummary ? `Distance Card Pinned (${selectedContactId}) ✓` : `Pin ${selectedContactId} Distance Annotation`}</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px;">Individual ROI Distance Rulers (draggable 3D connector):</div>
+        <div style="display:flex;flex-direction:column;gap:4px;" id="fdbs-c-dist-list">
+          ${selNearRois.length ? selNearRois.map((nr, i) => {
+            const pinned = Boolean(findContactAnnotation(lead.id, selectedContactId, "contact_dist", nr.id));
+            return `
+              <div class="fdbs-row" style="gap:6px;">
+                <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1;overflow:hidden;">
+                  <span class="fdbs-dot" style="background:${nr.color};flex-shrink:0;"></span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;">${nr.name} (${nr.hemi})</span>
+                </span>
+                <span class="fdbs-math" style="font-size:11.5px;white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
+                <button class="fdbs-btn ${pinned ? "active" : ""}" data-pin-dist-idx="${i}" style="padding:3px 8px;font-size:10.5px;white-space:nowrap;">${pinned ? "Pinned ✓" : "Pin Dist"}</button>
+              </div>
+            `;
+          }).join("") : `<div style="font-size:11.5px;color:var(--muted);">No non-activated neighbor ROIs found.</div>`}
+        </div>
+      `;
+      tabBody.appendChild(annCard);
+
+      annCard.querySelectorAll("[data-ann-cid]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedContactId = btn.dataset.annCid;
+          renderSidebar();
+        });
+      });
+      annCard.querySelector("#fdbs-pin-contact-dist-sum")?.addEventListener("click", () => {
+        toggleContactDistanceSummaryAnnotation(lead, selectedContactId, selCPos, selNearRois);
+      });
+      annCard.querySelectorAll("[data-pin-dist-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nr = selNearRois[parseInt(btn.dataset.pinDistIdx, 10)];
+          if (nr) toggleContactDistanceAnnotation(lead, selectedContactId, selCPos, nr);
+        });
+      });
+      annCard.querySelector("#fdbs-clear-c-anns")?.addEventListener("click", () => {
+        const toDel = annotations.filter((a) => a.meta?.leadId === lead.id && a.meta?.contactId === selectedContactId).map((a) => a.id);
+        toDel.forEach(removeAnnotation);
+      });
 
       const ovCard = document.createElement("div");
       ovCard.className = "fdbs-card";
@@ -2622,7 +2793,10 @@ function render({ model, el }) {
           <span class="fdbs-status-pill">${mSpec.directional ? "1-3-3-1 Marker" : "Ring Lead"}</span>
         </div>
         <div class="fdbs-row" style="gap:6px;">
-          ${leads.map((l, i) => `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-ol="${i}" style="flex:1;">${l.label} (${(l.rotDeg || 0) >= 0 ? "+" : ""}${Math.round(l.rotDeg || 0)}°)</button>`).join("")}
+          ${leads.map((l, i) => {
+            const shortLbl = l.label.replace(/\bLeft\b/g, "L").replace(/\bRight\b/g, "R");
+            return `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-ol="${i}" style="flex:1;white-space:nowrap;">${shortLbl} (${(l.rotDeg || 0) >= 0 ? "+" : ""}${Math.round(l.rotDeg || 0)}°)</button>`;
+          }).join("")}
         </div>
         <div style="font-size:11.5px;color:var(--muted);line-height:1.35;">
           <b>${lead.model}</b> — ${mSpec.label}
@@ -2666,9 +2840,9 @@ function render({ model, el }) {
             <span class="fdbs-val" id="o-mdist-v">${curDist.toFixed(2)}</span>
           </div>
           <div class="fdbs-row" style="gap:6px;">
-            <button class="fdbs-btn active" id="o-detect-one" style="flex:1;" ${!hasCT ? "disabled" : ""}>Detect ${lead.label}</button>
-            <button class="fdbs-btn" id="o-detect-both" style="flex:1;" ${!hasCT ? "disabled" : ""}>Detect L &amp; R</button>
-            <button class="fdbs-btn" id="o-flip180" title="Resolve 180° CT ambiguity">Flip 180°</button>
+            <button class="fdbs-btn active" id="o-detect-one" style="flex:1;white-space:nowrap;" ${!hasCT ? "disabled" : ""}>Detect ${lead.id === "left" ? "L" : "R"}</button>
+            <button class="fdbs-btn" id="o-detect-both" style="flex:1;white-space:nowrap;" ${!hasCT ? "disabled" : ""}>Detect L &amp; R</button>
+            <button class="fdbs-btn" id="o-flip180" style="white-space:nowrap;" title="Resolve 180° CT ambiguity">Flip 180°</button>
           </div>
           ${!hasCT ? `<button class="fdbs-btn" id="o-load-demo-ct" style="width:100%;">Load Demo Post-op CT (with Embedded C-Marker)</button>` : ""}
         ` : orientState.method === "xray" ? `
@@ -3487,6 +3661,21 @@ function render({ model, el }) {
     for (const h of lastTractHits) {
       rows.push(["TRACT_RECRUITED", h.id, h.name, h.hemi, `${h.activatedPct}%`, `${h.activatedLines}/${h.totalLines}`, h.group, ""]);
     }
+    if (qcInspector) {
+      const qcm = qcInspector.getQCMetrics();
+      for (const [tag, m] of [["QC_COREGISTRATION", qcm.coreg], ["QC_NORMALIZATION", qcm.norm]]) {
+        rows.push([
+          tag,
+          m.status,
+          `${m.labelA} vs ${m.labelB}`,
+          m.available ? `ResidualNmiShift=${m.meanEdgeDevMm}mm` : "N/A",
+          m.available ? `PeakAxis=${m.hd95Mm}mm` : "",
+          m.available ? `AlignScore=${m.edgeOverlapPct}%` : "",
+          m.nmiAfter != null ? `NMI:${m.nmiBefore}->${m.nmiAfter}` : "",
+          "",
+        ]);
+      }
+    }
     return rows.map((r) => r.map(esc).join(",")).join("\n");
   }
 
@@ -3494,7 +3683,7 @@ function render({ model, el }) {
     const blob = new Blob([buildCSVString()], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "FixelDBS_Data.csv";
+    a.download = "Fixelead_Data.csv";
     a.click();
     URL.revokeObjectURL(a.href);
   }
@@ -3507,11 +3696,12 @@ function render({ model, el }) {
       confidence: o.confidence, markerDistMm: o.markerDistMm,
     } : null;
     return JSON.stringify({
-      app: "FixelDBS (All-in-One Multi-Atlas DBS Studio)",
+      app: "Fixelead",
       atlas: "FOCUS Atlas (Friedrich et al., Neuron 2027)",
       doi: "https://doi.org/10.1016/j.neuron.2026.11.003",
       generatedAt: new Date().toISOString(),
       preset: presetSel.value,
+      registrationQC: qcInspector ? qcInspector.getQCMetrics() : null,
       loadedAtlases: [...loadedAtlases],
       pipeline: {
         preopMri: patient.mriVol ? { name: patient.mriVol.name, shape: patient.mriVol.shape, spacingMm: patient.mriVol.spacing } : null,
@@ -3547,6 +3737,8 @@ function render({ model, el }) {
   }
 
   function captureAnnotated3DDataURL() {
+    const savedOff = curDrawerOffsetPx;
+    applyCameraCentering(0);
     const prevGizmoVis = gizmoGroup.visible;
     gizmoGroup.visible = false;
     renderer.render(scene, camera);
@@ -3657,6 +3849,7 @@ function render({ model, el }) {
     ctx.restore();
 
     gizmoGroup.visible = prevGizmoVis;
+    applyCameraCentering(savedOff);
     renderer.render(scene, camera);
     return off.toDataURL("image/png");
   }
@@ -3851,7 +4044,23 @@ function render({ model, el }) {
       doc.text(`${secNum++}. Native-to-MNI Pipeline, Co-Registration & Orientation QC`, 14, y2);
       y2 += 5.5;
 
-      // Subtle shaded QC summary box
+      const pdfAscii = (s) => String(s ?? "")
+        .replace(/\u0394\u0304/g, "meanDisp")
+        .replace(/\u0394/g, "d")
+        .replace(/\u00B3/g, "^3")
+        .replace(/\u00B2/g, "^2")
+        .replace(/\u2192/g, "->")
+        .replace(/\u2212/g, "-")
+        .replace(/\u2014/g, "-")
+        .replace(/\u2013/g, "-")
+        .replace(/\u00B1/g, "+/-")
+        .replace(/\u00D7/g, "x")
+        .replace(/\u00B0/g, " deg")
+        .replace(/\u00B7/g, "|")
+        .replace(/\u03BC/g, "u")
+        .replace(/[^\x20-\x7E]/g, "");
+
+      // Subtle shaded QC summary box (WinAnsi-safe + multi-line wrapped)
       const qcLines = [];
       if (patient.mriVol) {
         qcLines.push(["Pre-op MRI", `${patient.mriVol.name}  |  Shape: ${patient.mriVol.shape.join("x")}  |  Voxel: ${patient.mriVol.spacing.map((v) => v.toFixed(2)).join("x")} mm`]);
@@ -3861,9 +4070,10 @@ function render({ model, el }) {
       }
       if (patient.coregRes) {
         const cr = patient.coregRes, p = cr.params || {};
+        const crEng = cr.engine ? `${cr.engine}  |  ` : "";
         qcLines.push([
-          "6-DOF Co-Reg",
-          `NMI: ${cr.nmiBefore} -> ${cr.nmiAfter} (${cr.elapsedMs} ms)  |  t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm  |  r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)}) deg`,
+          "Co-Registration",
+          `${crEng}NMI: ${cr.nmiBefore} -> ${cr.nmiAfter} (${cr.elapsedMs} ms)  |  t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm  |  r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)}) deg`,
         ]);
       }
       if (patient.normRes) {
@@ -3878,8 +4088,9 @@ function render({ model, el }) {
         ]);
         if (nr.synthStats) {
           const sm = nr.synthStats;
+          const warpLbl = String(nr.engine || "").includes("SynthMorph") ? "SynthMorph FP16" : "Nonlinear Warp";
           qcLines.push([
-            "SynthMorph FP16",
+            warpLbl,
             `EP: ${sm.epUsed}  |  Grid: ${sm.gridSize}^3 @ 2 mm  |  Mean Subcort Disp: ${sm.meanSubcortexDispMm} mm  |  Max Disp: ${sm.maxDispMm} mm (${sm.elapsedMs} ms)`,
           ]);
         }
@@ -3901,28 +4112,38 @@ function render({ model, el }) {
       for (const side of ["left", "right"]) {
         const or = orientState.results?.[side];
         if (!or) continue;
+        const mLabel = or.method === "template_ncc_rust" ? "3D Template-NCC"
+          : or.method === "diode_v3_rust" ? "CT DiODe v3"
+          : or.method === "com" ? "CT COM"
+          : "CT DiODe v2";
         qcLines.push([
           `Orient (${side === "left" ? "L" : "R"})`,
-          `${or.method === "com" ? "CT COM" : "CT DiODe v2"}: phi=${or.angleDeg >= 0 ? "+" : ""}${or.angleDeg} deg (alt180: ${or.altAngleDeg} deg)  |  CT Polar=${or.polarAngleDeg} deg (${or.polarQuality})  |  Conf=${or.confidence}%`,
+          `${mLabel}: phi=${or.angleDeg >= 0 ? "+" : ""}${or.angleDeg} deg (alt180: ${or.altAngleDeg} deg)  |  CT Polar=${or.polarAngleDeg} deg (${or.polarQuality})  |  Conf=${or.confidence}%`,
         ]);
       }
 
-      const boxH = qcLines.length * 5.2 + 5;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.1);
+      const wrappedQc = qcLines.map(([k, v]) => [pdfAscii(k), doc.splitTextToSize(pdfAscii(v), 142)]);
+      const lineStep = 4.4;
+      const rowGap = 1.2;
+      const boxH = wrappedQc.reduce((acc, [, lns]) => acc + lns.length * lineStep + rowGap, 0) + 5.5;
       doc.setFillColor(243, 246, 253);
       doc.setDrawColor(196, 212, 240);
       doc.setLineWidth(0.3);
       doc.roundedRect(14, y2 - 1.5, 182, boxH, 2, 2, "FD");
-      y2 += 3;
-      doc.setFontSize(8.2);
-      for (const [k, v] of qcLines) {
+      y2 += 3.2;
+      doc.setFontSize(8.1);
+      for (const [k, lns] of wrappedQc) {
         doc.setFont("helvetica", "bold");
         doc.setTextColor(0, 33, 165);
         doc.text(k, 17, y2);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(15, 23, 42);
-        const clipped = doc.splitTextToSize(v, 145);
-        doc.text(clipped[0], 48, y2);
-        y2 += 5.2;
+        for (let li = 0; li < lns.length; li++) {
+          doc.text(lns[li], 48, y2 + li * lineStep);
+        }
+        y2 += lns.length * lineStep + rowGap;
       }
       y2 += 5.5;
     }
@@ -3979,6 +4200,54 @@ function render({ model, el }) {
       doc.text(h.hemi, 150, y2); doc.text(`${h.activatedPct}% (${h.activatedLines}/${h.totalLines})`, 166, y2);
       y2 += 5.0;
     }
+    // Unified Registration QC Section (Co-Registration + Normalization Deviation Visuals & Scorecard)
+    if (qcInspector) {
+      const qcFigs = qcInspector.captureQCFigures();
+      const blocks = [
+        { title: "Co-Registration QC (Post-op CT/MRI vs Pre-op MRI) — Edge Contour Deviation", snap: qcFigs.coreg },
+        { title: "Normalization QC (Warped Native MRI/CT vs MNI152 7T & Atlases) — Edge & Atlas Contours", snap: qcFigs.norm },
+      ].filter((b) => b.snap && b.snap.metrics.available && b.snap.images);
+      if (blocks.length > 0) {
+        let yq = addPageHeader("Fixelead Registration QC — Co-Registration & Normalization Deviation");
+        doc.setTextColor(0, 33, 165);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11.5);
+        doc.text(`${secNum++}. Registration QC: Quantitative Deviation & Multi-Planar Visual Verification`, 14, yq);
+        yq += 5.5;
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.0);
+        doc.setTextColor(50, 65, 95);
+        doc.text("Color Legend: Cyan = Reference Edges | Orange = Moving Edges | White = Exact Alignment | Colored Outlines = Active 3D Atlas ROIs", 14, yq);
+        yq += 6.0;
+        for (const blk of blocks) {
+          const m = blk.snap.metrics, im = blk.snap.images;
+          if (yq + 82 > 286) yq = addPageHeader("Fixelead Registration QC (cont.)");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(9.5);
+          doc.setTextColor(0, 33, 165);
+          doc.text(blk.title, 14, yq);
+          yq += 4.5;
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(8.0);
+          doc.setTextColor(15, 23, 42);
+          doc.text(`Status: ${m.status}  |  Residual NMI Shift: ${m.meanEdgeDevMm} mm  |  Peak Axis: ${m.hd95Mm} mm  |  Align Score: ${m.edgeOverlapPct}%  |  NMI: ${m.nmiBefore ?? "-"} -> ${m.nmiAfter ?? "-"}`, 14, yq);
+          yq += 3.5;
+          const swRow = 58, shRow = 44;
+          doc.setDrawColor(0, 33, 165);
+          doc.setLineWidth(0.25);
+          doc.addImage(im.ax, "PNG", 14, yq, swRow, shRow); doc.rect(14, yq, swRow, shRow);
+          doc.addImage(im.cor, "PNG", 76, yq, swRow, shRow); doc.rect(76, yq, swRow, shRow);
+          doc.addImage(im.sag, "PNG", 138, yq, swRow, shRow); doc.rect(138, yq, swRow, shRow);
+          doc.setFont("helvetica", "oblique");
+          doc.setFontSize(7.8);
+          doc.setTextColor(50, 65, 95);
+          doc.text(`Axial z = ${m.posMm[2]} mm`, 14, yq + shRow + 3.6);
+          doc.text(`Coronal y = ${m.posMm[1]} mm`, 76, yq + shRow + 3.6);
+          doc.text(`Sagittal x = ${m.posMm[0]} mm`, 138, yq + shRow + 3.6);
+          yq += shRow + 10.5;
+        }
+      }
+    }
     return doc;
   }
 
@@ -3988,7 +4257,7 @@ function render({ model, el }) {
     trig.textContent = "Building PDF...";
     try {
       const doc = await buildPDFDoc();
-      doc.save("FixelDBS_Report.pdf");
+      doc.save("Fixelead_Report.pdf");
     } catch (err) {
       console.error("PDF export failed:", err);
       alert("PDF export failed: " + err.message);
@@ -4004,15 +4273,18 @@ function render({ model, el }) {
     try {
       const { default: JSZip } = await import("https://esm.sh/jszip@3.10.1");
       const zip = new JSZip();
-      zip.file("FixelDBS_Atlas.svg", buildAtlasSVGString());
-      zip.file("FixelDBS_Data.csv", buildCSVString());
-      zip.file("FixelDBS_Report.json", buildJSONString());
+      zip.file("Fixelead_Atlas.svg", buildAtlasSVGString());
+      const scenePngUrl = captureAnnotated3DDataURL();
+      zip.file("Fixelead_Scene.png", scenePngUrl.split(",")[1], { base64: true });
+      if (qcInspector) zip.file("Fixelead_Registration_QC.svg", qcInspector.buildQCSvg());
+      zip.file("Fixelead_Data.csv", buildCSVString());
+      zip.file("Fixelead_Report.json", buildJSONString());
       const pdfDoc = await buildPDFDoc();
-      zip.file("FixelDBS_Report.pdf", pdfDoc.output("arraybuffer"));
+      zip.file("Fixelead_Report.pdf", pdfDoc.output("arraybuffer"));
       const blob = await zip.generateAsync({ type: "blob" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "FixelDBS_Bundle.zip";
+      a.download = "Fixelead_Bundle.zip";
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (err) {
@@ -4292,23 +4564,30 @@ function render({ model, el }) {
       contactCtx.style.display = "block";
       contactCtx.style.left = `${Math.min(rect.width - 300, Math.max(8, e.clientX - rect.left + 6))}px`;
       contactCtx.style.top = `${Math.min(rect.height - 220, Math.max(8, e.clientY - rect.top + 6))}px`;
+      const hasSummaryPin = Boolean(findContactAnnotation(lead.id, ud.contactId, "contact_dist_summary", null));
       const rowsHtml = nearRois.length
-        ? nearRois.map((nr, idx) => `
-            <button type="button" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:4px;padding:5px 8px;border-radius:7px;border:1px solid rgba(148,163,184,0.32);background:rgba(15,23,42,0.55);color:#f8fafc;cursor:pointer;font-size:11.5px;text-align:left;" title="Click to place 3D distance ruler annotation on atlas">
+        ? nearRois.map((nr, idx) => {
+            const isPinned = Boolean(findContactAnnotation(lead.id, ud.contactId, "contact_dist", nr.id));
+            return `
+            <button type="button" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:4px;padding:5px 8px;border-radius:7px;border:1px solid ${isPinned ? "#FA4616" : "rgba(148,163,184,0.32)"};background:${isPinned ? "rgba(250,70,22,0.22)" : "rgba(15,23,42,0.55)"};color:#f8fafc;cursor:pointer;font-size:11.5px;text-align:left;" title="Click to pin/unpin draggable 3D distance ruler annotation">
               <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                 <span style="width:8px;height:8px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
                 <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
               </span>
-              <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm · + Pin</span>
-            </button>`).join("")
+              <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm · ${isPinned ? "Pinned ✓" : "+ Pin"}</span>
+            </button>`;
+          }).join("")
         : `<div style="font-size:11px;color:#9db4d8;margin-top:4px;">No non-activated neighbor ROIs found</div>`;
       contactCtx.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div style="font-weight:700;color:${lead.color};font-size:12.5px;">${lead.label} · ${ud.contactId}</div>
           <button type="button" data-ctx-close="1" style="border:none;background:transparent;color:#9db4d8;cursor:pointer;font-size:14px;line-height:1;padding:0 2px;">×</button>
         </div>
-        <div style="font-size:10.5px;color:#9db4d8;margin-top:1px;">Closest Non-Activated Neighbor ROIs — click to annotate</div>
-        <div style="margin-top:4px;">${rowsHtml}</div>
+        <button type="button" data-pin-summary="1" style="width:100%;margin-top:5px;padding:5px 8px;border-radius:999px;border:1px solid #FA4616;background:${hasSummaryPin ? "#FA4616" : "rgba(250,70,22,0.24)"};color:#ffffff;font-weight:700;font-size:11.5px;cursor:pointer;">
+          ${hasSummaryPin ? "Distance Card Pinned ✓ (Click to Unpin)" : "+ Pin Draggable Distance Card to Contact"}
+        </button>
+        <div style="font-size:10.5px;color:#9db4d8;margin-top:5px;">Or pin an individual ROI distance ruler:</div>
+        <div style="margin-top:2px;">${rowsHtml}</div>
       `;
     }
   });
@@ -4857,6 +5136,7 @@ function render({ model, el }) {
       brainShellMat.color.set(next === "dark" ? "#b8d4ff" : "#3b69c4");
       brainShellMat.emissiveIntensity = next === "dark" ? 0.14 : 0.04;
     }
+    if (qcInspector) qcInspector.refreshIfOpen();
   });
 
   root.querySelectorAll("[data-cam]").forEach((btn) => {
@@ -4889,12 +5169,25 @@ function render({ model, el }) {
   bind3DSliceBtn("#fdbs-3d-cor", "coronal");
   bind3DSliceBtn("#fdbs-3d-sag", "sagittal");
 
+  // ---- Dynamic 3D Camera Centering (centers brain in remaining space when Controls drawer is open) ----
+  let curDrawerOffsetPx = 0;
+  function applyCameraCentering(offsetPx) {
+    const w = viewport.clientWidth || 800;
+    const h = viewport.clientHeight || 520;
+    if (Math.abs(offsetPx) > 0.5) {
+      camera.setViewOffset(w, h, offsetPx, 0, w, h);
+    } else {
+      camera.clearViewOffset();
+    }
+    camera.updateProjectionMatrix();
+  }
+
   // ---- Resize & 60 FPS Animation Loop ----
   function onResize() {
     const w = viewport.clientWidth || 800;
     const h = viewport.clientHeight || 520;
     camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+    applyCameraCentering(curDrawerOffsetPx);
     renderer.setSize(w, h, false);
   }
   const ro = new ResizeObserver(onResize);
@@ -4907,6 +5200,16 @@ function render({ model, el }) {
     rafId = requestAnimationFrame(animate);
     const dtSec = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
+
+    // Smoothly glide 3D scene center to remaining open space when Controls drawer opens/closes
+    const w = viewport.clientWidth || 800;
+    const drawerOpen = drawerWrap.classList.contains("open");
+    const targetOff = drawerOpen ? Math.min(w * 0.25, (sidebarEl.offsetWidth || 382) * 0.5 + 8) : 0;
+    if (Math.abs(targetOff - curDrawerOffsetPx) > 0.25) {
+      curDrawerOffsetPx += (targetOff - curDrawerOffsetPx) * Math.min(1, dtSec * 12);
+      applyCameraCentering(curDrawerOffsetPx);
+    }
+
     controls.update();
     updatePulseFX(dtSec);
     updateAnnotationsScreen();
@@ -4916,7 +5219,7 @@ function render({ model, el }) {
   updateAll(true);
   renderSidebar();
   rafId = requestAnimationFrame(animate);
-  console.log(`[FixelDBS] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
+  console.log(`[Fixelead] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
 
   return () => {
     cancelAnimationFrame(rafId);

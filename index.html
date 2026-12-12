@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fixelead</title>
+  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=8" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #040b1d;
+      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    }
+    #app { width: 100vw; height: 100vh; }
+    #app .fdbs-root { height: 100vh !important; border-radius: 0 !important; border: none !important; }
+    .ff-loader {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 16px;
+      background: radial-gradient(circle at 50% 45%, #0e2458 0%, #040b1d 72%);
+      color: #f8fafc; z-index: 999; transition: opacity 0.35s ease;
+    }
+    .ff-loader.done { opacity: 0; pointer-events: none; }
+    .ff-loader-title { font-family: "Newsreader", Georgia, serif; font-size: 32px; font-weight: 700; letter-spacing: -0.015em; }
+    .ff-loader-sub { font-size: 15px; color: #c4d7f2; }
+    .ff-bar-wrap {
+      width: 340px; height: 7px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14); overflow: hidden;
+      border: 1px solid rgba(147, 197, 253, 0.25);
+    }
+    .ff-bar-fill {
+      width: 5%; height: 100%;
+      background: linear-gradient(90deg, #0021A5, #FA4616);
+      border-radius: 999px; transition: width 0.2s ease;
+    }
+  </style>
+</head>
+<body>
+  <div class="ff-loader" id="ff-loader">
+    <div class="ff-loader-title">Fixelead</div>
+    <div class="ff-loader-sub" id="ff-status">Loading FOCUS 100 μm Atlas &amp; 77-Atlas DBS Library…</div>
+    <div class="ff-bar-wrap"><div class="ff-bar-fill" id="ff-bar"></div></div>
+  </div>
+  <div id="app"></div>
+
+  <script type="module">
+    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=14";
+
+    const statusEl = document.getElementById("ff-status");
+    const barEl = document.getElementById("ff-bar");
+    const loaderEl = document.getElementById("ff-loader");
+    const appEl = document.getElementById("app");
+
+    const base = "./fixel_dbs_app/cache/";
+    const files = [
+      { key: "meshes_meta", url: base + "atlas_meshes.json", kind: "json" },
+      { key: "tracts_meta", url: base + "connectome_tracts.json", kind: "json" },
+      { key: "atlas_catalog", url: base + "atlases/catalog.json", kind: "json" },
+      { key: "mri_meta", url: base + "mri_subcortex.json", kind: "json" },
+      { key: "brain_meta", url: base + "brain_shell.json", kind: "json" },
+      { key: "mni_ref_meta", url: base + "mni_ref_2mm.json", kind: "json" },
+      { key: "meshes_bin", url: base + "atlas_meshes.bin", kind: "bin" },
+      { key: "tracts_bin", url: base + "connectome_tracts.bin", kind: "bin" },
+      { key: "mri_bin", url: base + "mri_subcortex.bin", kind: "bin" },
+      { key: "brain_bin", url: base + "brain_shell.bin", kind: "bin" },
+      { key: "mni_ref_bin", url: base + "mni_ref_2mm.bin", kind: "bin" },
+    ];
+
+    async function boot() {
+      try {
+        let done = 0;
+        const state = {
+          selected_preset: "PD — STN (Bilateral)",
+          leads: [
+            { id: "left", label: "Left Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
+            { id: "right", label: "Right Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
+          ],
+          localization_summary: {},
+        };
+
+        await Promise.all(
+          files.map(async (f) => {
+            const resp = await fetch(f.url);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${f.url}`);
+            if (f.kind === "json") state[f.key] = await resp.json();
+            else state[f.key] = new DataView(await resp.arrayBuffer());
+            done++;
+            barEl.style.width = `${Math.round((done / files.length) * 100)}%`;
+            statusEl.textContent = `Loaded ${done} / ${files.length} Fixelead payloads…`;
+          })
+        );
+
+        const listeners = new Map();
+        const model = {
+          get: (k) => state[k],
+          set: (k, v) => { state[k] = v; },
+          on: (evt, cb) => {
+            if (!listeners.has(evt)) listeners.set(evt, []);
+            listeners.get(evt).push(cb);
+          },
+          save_changes: () => {},
+          send: () => {},
+        };
+
+        widget.render({ model, el: appEl });
+        loaderEl.classList.add("done");
+        setTimeout(() => loaderEl.remove(), 400);
+      } catch (err) {
+        statusEl.textContent = `Failed to load Fixelead: ${err.message}`;
+        barEl.style.background = "#ef4444";
+        console.error(err);
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

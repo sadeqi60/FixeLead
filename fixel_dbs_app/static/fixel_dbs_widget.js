@@ -1553,7 +1553,14 @@ function render({ model, el }) {
         const srcRow = h - 1 - row;
         dst.set(srcBuf.subarray(srcRow * w * 4, (srcRow + 1) * w * 4), row * w * 4);
       }
-      ctx.putImageData(imgData, 0, 0);
+      // Shift slice so the active lead location (crossU, crossV) is always dead-center in the 7T slice
+      const shiftU = Math.round(w * 0.5 - crossU);
+      const shiftV = Math.round(h * 0.5 - (h - 1 - crossV));
+      canvas._sliceShift = { shiftU, shiftV, w, h };
+
+      ctx.fillStyle = "#020611";
+      ctx.fillRect(0, 0, w, h);
+      ctx.putImageData(imgData, shiftU, shiftV);
 
       for (const lobe of lobes) {
         const c = lobe.center;
@@ -1578,7 +1585,7 @@ function render({ model, el }) {
         if (distPlane < r) {
           const rSlice = Math.sqrt(r * r - distPlane * distPlane);
           ctx.beginPath();
-          ctx.ellipse(u, v, rSlice / spU, rSlice / spV, 0, 0, Math.PI * 2);
+          ctx.ellipse(u + shiftU, v + shiftV, rSlice / spU, rSlice / spV, 0, 0, Math.PI * 2);
           ctx.fillStyle = lobe.color + "44";
           ctx.fill();
           ctx.strokeStyle = lobe.color;
@@ -1587,11 +1594,13 @@ function render({ model, el }) {
         }
       }
 
-      ctx.strokeStyle = "rgba(250, 70, 22, 0.72)";
+      const cx = crossU + shiftU;
+      const cy = (h - 1 - crossV) + shiftV;
+      ctx.strokeStyle = "rgba(250, 70, 22, 0.78)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(crossU, 0); ctx.lineTo(crossU, h);
-      ctx.moveTo(0, h - 1 - crossV); ctx.lineTo(w, h - 1 - crossV);
+      ctx.moveTo(cx, 0); ctx.lineTo(cx, h);
+      ctx.moveTo(0, cy); ctx.lineTo(w, cy);
       ctx.stroke();
     };
 
@@ -1617,21 +1626,24 @@ function render({ model, el }) {
   function bindSliceClick(canvas, planeType) {
     canvas.addEventListener("pointerdown", (e) => {
       const rect = canvas.getBoundingClientRect();
-      const uNorm = (e.clientX - rect.left) / rect.width;
-      const vNorm = 1 - (e.clientY - rect.top) / rect.height;
+      const sh = canvas._sliceShift || { shiftU: 0, shiftV: 0, w: canvas.width || 1, h: canvas.height || 1 };
+      const clickU = ((e.clientX - rect.left) / rect.width) * sh.w;
+      const clickV = ((e.clientY - rect.top) / rect.height) * sh.h;
+      const uVox = Math.max(0, Math.min(sh.w - 1, clickU - sh.shiftU));
+      const vVox = Math.max(0, Math.min(sh.h - 1, (sh.h - 1) - (clickV - sh.shiftV)));
       const lead = leads[activeLeadIdx];
       if (!lead) return;
       const curC = getActiveLeadCentroid(lead);
       const target = [...curC];
       if (planeType === "ax") {
-        target[0] = mriOrig[0] + uNorm * (mriNx - 1) * mriSp[0];
-        target[1] = mriOrig[1] + vNorm * (mriNy - 1) * mriSp[1];
+        target[0] = mriOrig[0] + uVox * mriSp[0];
+        target[1] = mriOrig[1] + vVox * mriSp[1];
       } else if (planeType === "cor") {
-        target[0] = mriOrig[0] + uNorm * (mriNx - 1) * mriSp[0];
-        target[2] = mriOrig[2] + vNorm * (mriNz - 1) * mriSp[2];
+        target[0] = mriOrig[0] + uVox * mriSp[0];
+        target[2] = mriOrig[2] + vVox * mriSp[2];
       } else {
-        target[1] = mriOrig[1] + uNorm * (mriNy - 1) * mriSp[1];
-        target[2] = mriOrig[2] + vNorm * (mriNz - 1) * mriSp[2];
+        target[1] = mriOrig[1] + uVox * mriSp[1];
+        target[2] = mriOrig[2] + vVox * mriSp[2];
       }
       for (let d = 0; d < 3; d++) {
         lead.tip[d] = Math.round((lead.tip[d] + (target[d] - curC[d])) * 10) / 10;

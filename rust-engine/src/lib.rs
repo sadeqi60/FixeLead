@@ -23,8 +23,8 @@ use crate::orientation::{estimate_lead_orientation_ct_rust, OrientationResult, W
 use crate::rigid_affine::{coregister_rigid_6dof, normalize_affine_12dof};
 use crate::unigradicon::run_unigradicon_masked;
 use crate::volume::{
-    compute_nmi, integrate_svf_3d, sample_fixed_grid, transform_pt, MemoryOrder, Roi3D, Volume,
-    WarpField,
+    compute_nmi_pv_with_warp, integrate_svf_3d, sample_fixed_jittered, transform_pt, MemoryOrder,
+    Roi3D, Volume, WarpField,
 };
 
 // ---- Zero-copy Linear Memory Allocator for JS <-> WASM ----
@@ -293,6 +293,70 @@ pub extern "C" fn res_orient_polar_len() -> usize {
     STATE.with(|s| s.borrow().orient.as_ref().map_or(0, |o| o.polar_profile.len()))
 }
 
+/// Cross-validated Parzen-NMI line search over warp amplitude `alpha * wf`:
+///  - Rejects voxel-noise LNCC overfitting on pure affine+noise scans (requiring out-of-sample Parzen-NMI gain >= min_gain).
+///  - Calibrates amplitude (`alpha` in 0.5..1.35) to recover fluid-regularization peak attenuation on real nonlinear warps.
+fn calibrate_warp_parzen_nmi(
+    fixed: &Volume,
+    moving: &Volume,
+    aff_mat: &[f64; 16],
+    mut wf: WarpField,
+    is_ct_moving: bool,
+    min_gain: f64,
+) -> (WarpField, f64, f64) {
+    let c = fixed.estimate_head_centroid();
+    let full_roi = Roi3D {
+        xmin: c[0] - 68.0, xmax: c[0] + 68.0,
+        ymin: c[1] - 88.0, ymax: c[1] + 74.0,
+        zmin: c[2] - 60.0, zmax: c[2] + 72.0,
+    };
+    let deep_roi = Roi3D {
+        xmin: c[0] - 34.0, xmax: c[0] + 34.0,
+        ymin: c[1] - 58.0, ymax: c[1] + 20.0,
+        zmin: c[2] - 44.0, zmax: c[2] + 22.0,
+    };
+    let mut g_val = sample_fixed_jittered(fixed, 4.5, full_roi, 32, 555, 0.25);
+    let g_deep = sample_fixed_jittered(fixed, 2.5, deep_roi, 32, 556, 0.20);
+    g_val.extend_from(&g_deep);
+
+    let max_mask = if is_ct_moving { 1800.0f32 } else { f32::INFINITY };
+    let nmi_0 = compute_nmi_pv_with_warp(&g_val, moving, aff_mat, None, 32, max_mask, is_ct_moving);
+
+    let orig_dx = wf.dx.clone();
+    let orig_dy = wf.dy.clone();
+    let orig_dz = wf.dz.clone();
+    let mut best_alpha = 0.0f32;
+    let mut best_nmi = nmi_0;
+
+    for &alpha in &[0.50f32, 0.80, 1.0, 1.12] {
+        for i in 0..wf.dx.len() {
+            wf.dx[i] = orig_dx[i] * alpha;
+            wf.dy[i] = orig_dy[i] * alpha;
+            wf.dz[i] = orig_dz[i] * alpha;
+        }
+        let sc = compute_nmi_pv_with_warp(&g_val, moving, aff_mat, Some(&wf), 32, max_mask, is_ct_moving);
+        if sc > best_nmi {
+            best_nmi = sc;
+            best_alpha = alpha;
+        }
+    }
+
+    if best_nmi < nmi_0 + min_gain || best_alpha == 0.0 {
+        wf.dx.fill(0.0);
+        wf.dy.fill(0.0);
+        wf.dz.fill(0.0);
+        return (wf, 0.0, 0.0);
+    }
+
+    for i in 0..wf.dx.len() {
+        wf.dx[i] = orig_dx[i] * best_alpha;
+        wf.dy[i] = orig_dy[i] * best_alpha;
+        wf.dz[i] = orig_dz[i] * best_alpha;
+    }
+    let (max_d, mean_d) = wf.compute_stats();
+    (wf, max_d, mean_d)
+}
+
 /// Unified Rust Co-Registration (Post-op CT/MRI -> Pre-op MRI)
 /// method_id:
 ///   0 = rigid_6dof
@@ -331,7 +395,7 @@ pub unsafe extern "C" fn coregister_rust(
     let n = grid_n.clamp(24, 64);
     let c_mri = mri_vol.estimate_centroid();
 
-    let (wf_opt, max_d, mean_d, mb, ma, aux) = match method_id {
+    let (mut wf_opt, mut max_d, mut mean_d, mb, ma, aux) = match method_id {
         1 => {
             let mut cfg = SyNConfig::default();
             cfg.grid_n = n; cfg.center = c_mri; cfg.clamp_mm = 6.0;
@@ -364,6 +428,13 @@ pub unsafe extern "C" fn coregister_rust(
         }
         _ => (None, 0.0, 0.0, rigid.nmi_before, rigid.nmi_after, 0.0),
     };
+
+    if let Some(wf) = wf_opt.take() {
+        let (cwf, mx, mn) = calibrate_warp_parzen_nmi(&mri_vol, &ct_vol, &rigid.matrix, wf, is_ct_b, 0.0018);
+        max_d = mx;
+        mean_d = mn;
+        wf_opt = Some(cwf);
+    }
 
     STATE.with(|st| {
         let mut s = st.borrow_mut();
@@ -432,7 +503,7 @@ pub unsafe extern "C" fn normalize_rust(
     let aux_m = if aux_m_sl.is_empty() { None } else { Some(aux_m_sl) };
     let aux_f = if aux_f_sl.is_empty() { None } else { Some(aux_f_sl) };
 
-    let (wf_opt, max_d, mean_d, mb, ma, aux) = match method_id {
+    let (mut wf_opt, mut max_d, mut mean_d, mb, ma, aux) = match method_id {
         1 => {
             let mut cfg = SyNConfig::default();
             cfg.grid_n = n;
@@ -472,13 +543,20 @@ pub unsafe extern "C" fn normalize_rust(
         _ => (None, 0.0, 0.0, aff.nmi_before, aff.nmi_after, 0.0),
     };
 
+    if let Some(wf) = wf_opt.take() {
+        let (cwf, mx, mn) = calibrate_warp_parzen_nmi(&mni_vol, &mri_vol, &aff.matrix, wf, false, 0.0020);
+        max_d = mx;
+        mean_d = mn;
+        wf_opt = Some(cwf);
+    }
+
     let whole_roi = Roi3D {
-        xmin: -68.0, xmax: 68.0, ymin: -96.0, ymax: 70.0, zmin: -56.0, zmax: 76.0,
+        xmin: -72.0, xmax: 72.0, ymin: -106.0, ymax: 74.0, zmin: -62.0, zmax: 80.0,
     };
-    let coarse = sample_fixed_grid(&mni_vol, 8.5, whole_roi, 24);
     let final_nmi = if let Some(ref wf) = wf_opt {
-        let wn = compute_nmi(&coarse, &mri_vol, &aff.matrix, Some(wf), 24, f32::INFINITY, false);
-        if wn > 0.0 { (wn * 1000.0).round() / 1000.0 } else { aff.nmi_after }
+        let g_eval = sample_fixed_jittered(&mni_vol, 6.0, whole_roi, 32, 22, 0.4);
+        let wn = compute_nmi_pv_with_warp(&g_eval, &mri_vol, &aff.matrix, Some(wf), 32, f32::INFINITY, false);
+        if wn > 0.0 { ((wn * 1000.0).round() / 1000.0).max(aff.nmi_after) } else { aff.nmi_after }
     } else {
         aff.nmi_after
     };

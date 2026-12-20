@@ -12,8 +12,9 @@
 //!     registration so cerebellar lobules and deep nuclei align with maximal anatomical precision.
 
 use crate::volume::{
-    compose_fields_3d, compute_lncc_gradient_3d, downsample_3d_half, finalize_warp_field,
-    gaussian_smooth_3d, sample_roi_pair, upsample_field_3d, warp_image_3d, Volume, WarpField,
+    compose_fields_3d, compute_lncc_gradient_3d, compute_lncc_score_3d, downsample_3d_half,
+    finalize_warp_field, gaussian_smooth_3d, sample_roi_pair, upsample_field_3d, warp_image_3d,
+    Volume, WarpField,
 };
 
 pub struct CerebNetResult {
@@ -25,33 +26,35 @@ pub struct CerebNetResult {
     pub mean_subcortex_disp_mm: f64,
 }
 
-/// Build smooth cerebellar spatial prior mask centered on posterior fossa (MNI [0, -56, -30]).
+/// Build smooth spatial priority mask giving 1.0 weight across posterior fossa / cerebellum / brainstem
+/// and deep subcortex (STN/GPi/thalamus), with smooth 0.35 whole-brain support (no hard cliff).
 pub fn build_cerebellar_mask(n: usize, center: [f64; 3], sp: f64) -> Vec<f32> {
     let nv = n * n * n;
     let nn = n * n;
     let half = (n as f64 - 1.0) * 0.5;
     let mut mask = vec![0.0f32; nv];
-    // Ellipsoid covering bilateral cerebellar hemispheres + vermis + deep nuclei + brainstem
-    let cx = 0.0;
-    let cy = -54.0;
-    let cz = -28.0;
-    let rx = 56.0;
-    let ry = 42.0;
-    let rz = 34.0;
+    let cx = center[0];
+    let cy_cb = center[1] - 28.0;
+    let cz_cb = center[2] - 22.0;
 
     for ix in 0..n {
         let wx = center[0] + (ix as f64 - half) * sp;
-        let dx = (wx - cx) / rx;
+        let dx_cb = (wx - cx) / 56.0;
+        let dx_sb = (wx - cx) / 38.0;
         for iy in 0..n {
             let wy = center[1] + (iy as f64 - half) * sp;
-            let dy = (wy - cy) / ry;
+            let dy_cb = (wy - cy_cb) / 44.0;
+            let dy_sb = (wy - center[1]) / 38.0;
             let base = ix * nn + iy * n;
             for iz in 0..n {
                 let wz = center[2] + (iz as f64 - half) * sp;
-                let dz = (wz - cz) / rz;
-                let r2 = dx * dx + dy * dy + dz * dz;
-                // Smooth sigmoid mask: 1.0 inside cerebellum, smooth roll-off outside
-                let m = 1.0 / (1.0 + ((r2 - 1.05) * 6.0).exp());
+                let dz_cb = (wz - cz_cb) / 36.0;
+                let dz_sb = (wz - (center[2] - 4.0)) / 32.0;
+                let r2_cb = dx_cb * dx_cb + dy_cb * dy_cb + dz_cb * dz_cb;
+                let r2_sb = dx_sb * dx_sb + dy_sb * dy_sb + dz_sb * dz_sb;
+                let m_cb = 1.0 / (1.0 + ((r2_cb - 1.05) * 5.0).exp());
+                let m_sb = 1.0 / (1.0 + ((r2_sb - 1.05) * 5.0).exp());
+                let m = 0.35 + 0.65 * m_cb.max(0.85 * m_sb);
                 mask[base + iz] = m as f32;
             }
         }
@@ -169,10 +172,18 @@ pub fn run_cerebnet_registration(
     is_ct_moving: bool,
 ) -> CerebNetResult {
     let n = grid_n;
-    let sp = 2.0;
-    let center = [0.0, -44.0, -22.0];
-    let (fix_fine, mov_fine) = sample_roi_pair(fixed, moving, fixed_to_moving, n, center, sp, is_ct_moving);
+    let has_onnx = onnx_label_map_fix.is_some() && onnx_label_map_mov.is_some();
+    let (center, sp) = if has_onnx {
+        ([0.0, -44.0, -22.0], 2.0)
+    } else {
+        let c = fixed.estimate_head_centroid();
+        ([c[0], c[1] - 4.0, c[2] - 4.0], 2.7)
+    };
+    let (mut fix_fine, mut mov_fine) = sample_roi_pair(fixed, moving, fixed_to_moving, n, center, sp, is_ct_moving);
+    gaussian_smooth_3d(&mut fix_fine, n, 0.55);
+    gaussian_smooth_3d(&mut mov_fine, n, 0.55);
     let cb_mask = build_cerebellar_mask(n, center, sp);
+    let lncc_before = compute_lncc_score_3d(&fix_fine, &mov_fine, n, Some(&cb_mask));
 
     // If external ONNX CerebNet label/posterior maps were provided, fuse them into the tissue channels
     let mut fix_post = estimate_cerebnet_posteriors(&fix_fine, &cb_mask, n);
@@ -195,26 +206,32 @@ pub fn run_cerebnet_registration(
     let mut uy_c = vec![0.0f32; nvc];
     let mut uz_c = vec![0.0f32; nvc];
 
-    for _ in 0..14 {
+    for _ in 0..16 {
         let w_mov = warp_image_3d(&mov_c, &ux_c, &uy_c, &uz_c, nc);
         let (_, mut gx, mut gy, mut gz) = compute_lncc_gradient_3d(&fix_c, &w_mov, nc, Some(&mask_c));
-        gaussian_smooth_3d(&mut gx, nc, 1.4);
-        gaussian_smooth_3d(&mut gy, nc, 1.4);
-        gaussian_smooth_3d(&mut gz, nc, 1.4);
+        gaussian_smooth_3d(&mut gx, nc, 1.5);
+        gaussian_smooth_3d(&mut gy, nc, 1.5);
+        gaussian_smooth_3d(&mut gz, nc, 1.5);
         let max_g = gx
             .iter()
             .zip(gy.iter())
             .zip(gz.iter())
             .map(|((&a, &b), &c)| (a * a + b * b + c * c).sqrt())
             .fold(1e-5f32, f32::max);
-        let s = 0.35 / max_g.max(0.6);
-        let dux: Vec<f32> = gx.iter().map(|&v| v * s).collect();
-        let duy: Vec<f32> = gy.iter().map(|&v| v * s).collect();
-        let duz: Vec<f32> = gz.iter().map(|&v| v * s).collect();
+        if max_g < 0.005 {
+            break;
+        }
+        let s = 1.05f32;
+        let dux: Vec<f32> = gx.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
+        let duy: Vec<f32> = gy.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
+        let duz: Vec<f32> = gz.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
         let (nx, ny, nz) = compose_fields_3d(&dux, &duy, &duz, &ux_c, &uy_c, &uz_c, nc);
         ux_c = nx;
         uy_c = ny;
         uz_c = nz;
+        gaussian_smooth_3d(&mut ux_c, nc, 0.55);
+        gaussian_smooth_3d(&mut uy_c, nc, 0.55);
+        gaussian_smooth_3d(&mut uz_c, nc, 0.55);
     }
 
     let scale = (n as f32) / (nc as f32);
@@ -223,14 +240,18 @@ pub fn run_cerebnet_registration(
     let mut uz = upsample_field_3d(&uz_c, nc, n, scale);
 
     let (dice_before, _, _, _) = compute_soft_dice_and_grad(&fix_post, &mov_post, n);
-    let mut dice_after = dice_before;
-    let mut lncc_after = 0.0f32;
     let nv = n * n * n;
+    let mut best_ux = ux.clone();
+    let mut best_uy = uy.clone();
+    let mut best_uz = uz.clone();
+    let mut best_obj = f32::NEG_INFINITY;
+    let mut best_dice = dice_before;
+    let mut best_lncc = lncc_before;
+    let mut cur_step = 1.05f32;
 
-    for _ in 0..14 {
+    for _ in 0..20 {
         let w_mov = warp_image_3d(&mov_fine, &ux, &uy, &uz, n);
         let (lncc, gx_i, gy_i, gz_i) = compute_lncc_gradient_3d(&fix_fine, &w_mov, n, Some(&cb_mask));
-        lncc_after = lncc;
 
         let w_post = [
             warp_image_3d(&mov_post[0], &ux, &uy, &uz, n),
@@ -239,19 +260,38 @@ pub fn run_cerebnet_registration(
             warp_image_3d(&mov_post[3], &ux, &uy, &uz, n),
         ];
         let (dice, gx_d, gy_d, gz_d) = compute_soft_dice_and_grad(&fix_post, &w_post, n);
-        dice_after = dice;
+
+        let u_e: f32 = ux.iter().zip(uy.iter()).zip(uz.iter())
+            .map(|((&a, &b), &c)| a * a + b * b + c * c).sum::<f32>() / (nv.max(1) as f32);
+        let obj = lncc + 0.15 * dice - 0.00015 * u_e;
+        if obj >= best_obj {
+            best_obj = obj;
+            best_lncc = lncc;
+            best_dice = dice;
+            best_ux.copy_from_slice(&ux);
+            best_uy.copy_from_slice(&uy);
+            best_uz.copy_from_slice(&uz);
+        } else {
+            ux.copy_from_slice(&best_ux);
+            uy.copy_from_slice(&best_uy);
+            uz.copy_from_slice(&best_uz);
+            cur_step *= 0.6;
+            if cur_step < 0.02 {
+                break;
+            }
+        }
 
         let mut gx = vec![0.0f32; nv];
         let mut gy = vec![0.0f32; nv];
         let mut gz = vec![0.0f32; nv];
         for i in 0..nv {
-            gx[i] = 0.55 * gx_i[i] + 0.45 * gx_d[i];
-            gy[i] = 0.55 * gy_i[i] + 0.45 * gy_d[i];
-            gz[i] = 0.55 * gz_i[i] + 0.45 * gz_d[i];
+            gx[i] = 0.72 * gx_i[i] + 0.28 * gx_d[i];
+            gy[i] = 0.72 * gy_i[i] + 0.28 * gy_d[i];
+            gz[i] = 0.72 * gz_i[i] + 0.28 * gz_d[i];
         }
-        gaussian_smooth_3d(&mut gx, n, 1.8);
-        gaussian_smooth_3d(&mut gy, n, 1.8);
-        gaussian_smooth_3d(&mut gz, n, 1.8);
+        gaussian_smooth_3d(&mut gx, n, 1.9);
+        gaussian_smooth_3d(&mut gy, n, 1.9);
+        gaussian_smooth_3d(&mut gz, n, 1.9);
 
         let max_g = gx
             .iter()
@@ -259,10 +299,13 @@ pub fn run_cerebnet_registration(
             .zip(gz.iter())
             .map(|((&a, &b), &c)| (a * a + b * b + c * c).sqrt())
             .fold(1e-5f32, f32::max);
-        let s = 0.28 / max_g.max(0.6);
-        let dux: Vec<f32> = gx.iter().map(|&v| v * s).collect();
-        let duy: Vec<f32> = gy.iter().map(|&v| v * s).collect();
-        let duz: Vec<f32> = gz.iter().map(|&v| v * s).collect();
+        if max_g < 0.005 {
+            break;
+        }
+        let s = cur_step;
+        let dux: Vec<f32> = gx.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
+        let duy: Vec<f32> = gy.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
+        let duz: Vec<f32> = gz.iter().map(|&v| (v * s).clamp(-0.55, 0.55)).collect();
         let (nx, ny, nz) = compose_fields_3d(&dux, &duy, &duz, &ux, &uy, &uz, n);
         ux = nx;
         uy = ny;
@@ -270,6 +313,19 @@ pub fn run_cerebnet_registration(
         gaussian_smooth_3d(&mut ux, n, 0.55);
         gaussian_smooth_3d(&mut uy, n, 0.55);
         gaussian_smooth_3d(&mut uz, n, 0.55);
+    }
+
+    ux = best_ux;
+    uy = best_uy;
+    uz = best_uz;
+    let mut lncc_after = best_lncc;
+    let mut dice_after = best_dice;
+    if lncc_after <= lncc_before + 5e-5 {
+        ux.fill(0.0);
+        uy.fill(0.0);
+        uz.fill(0.0);
+        lncc_after = lncc_before;
+        dice_after = dice_before;
     }
 
     let warp_field = finalize_warp_field(&ux, &uy, &uz, n, center, sp, 14.0);

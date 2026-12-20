@@ -1,17 +1,10 @@
 //! Native Rust ANTs SyN (Symmetric Normalization) Diffeomorphic Registration Engine
 //! Reference: Avants et al., Medical Image Analysis (2008)
-//!
-//! Algorithm:
-//!   - Multi-resolution Gaussian pyramid (coarse N/2 -> fine N)
-//!   - Bidirectional diffeomorphic maps phi_1 (fixed -> midpoint) and phi_2 (moving -> midpoint)
-//!   - Local Normalized Cross-Correlation (LNCC) similarity gradient at midpoint images
-//!   - Separable 3D Gaussian update-field smoothing (sigma_grad) & total-field smoothing (sigma_total)
-//!   - Fixed-point diffeomorphic inversion & composition: Phi = phi_2^{-1} o phi_1
 
 use crate::volume::{
-    compose_fields_3d, compute_lncc_gradient_3d, downsample_3d_half, finalize_warp_field,
-    gaussian_smooth_3d, invert_field_3d, sample_roi_pair, upsample_field_3d, warp_image_3d,
-    Volume, WarpField,
+    compose_fields_3d, compute_lncc_gradient_3d, compute_lncc_score_3d, downsample_3d_half,
+    finalize_warp_field, gaussian_smooth_3d, invert_field_3d, sample_roi_pair, upsample_field_3d,
+    warp_image_3d, Volume, WarpField,
 };
 
 #[derive(Clone, Debug)]
@@ -31,13 +24,13 @@ impl Default for SyNConfig {
     fn default() -> Self {
         Self {
             grid_n: 48,
-            spacing_mm: 2.0,
-            center: [0.0, -14.0, -4.0],
-            coarse_iters: 18,
-            fine_iters: 14,
-            step_size: 0.25,
-            sigma_grad: 2.2,
-            sigma_total: 0.85,
+            spacing_mm: 2.8,
+            center: [0.0, -20.0, 4.0],
+            coarse_iters: 20,
+            fine_iters: 18,
+            step_size: 0.90,
+            sigma_grad: 1.8,
+            sigma_total: 0.55,
             clamp_mm: 14.0,
         }
     }
@@ -49,6 +42,18 @@ pub struct SyNResult {
     pub lncc_after: f32,
     pub max_disp_mm: f64,
     pub mean_subcortex_disp_mm: f64,
+}
+
+#[inline]
+fn mean_energy(ux: &[f32], uy: &[f32], uz: &[f32]) -> f32 {
+    let n = ux.len().max(1) as f64;
+    let s: f64 = ux
+        .iter()
+        .zip(uy.iter())
+        .zip(uz.iter())
+        .map(|((&x, &y), &z)| (x * x + y * y + z * z) as f64)
+        .sum();
+    (s / n) as f32
 }
 
 fn run_syn_level(
@@ -68,24 +73,53 @@ fn run_syn_level(
 ) -> (f32, f32) {
     let nv = n * n * n;
     let mut lncc_init = 0.0f32;
-    let mut lncc_last = 0.0f32;
+    let reg_w = 0.00015f32;
+
+    let mut best_p1x = p1x.to_vec();
+    let mut best_p1y = p1y.to_vec();
+    let mut best_p1z = p1z.to_vec();
+    let mut best_p2x = p2x.to_vec();
+    let mut best_p2y = p2y.to_vec();
+    let mut best_p2z = p2z.to_vec();
+    let mut best_obj = f32::NEG_INFINITY;
+    let mut best_lncc = 0.0f32;
+    let mut cur_step = step;
 
     for it in 0..iters {
-        // Warp both fixed and moving into the symmetric midpoint space
         let fix_mid = warp_image_3d(fix, p1x, p1y, p1z, n);
         let mov_mid = warp_image_3d(mov, p2x, p2y, p2z, n);
 
-        // Forward force: align mov_mid -> fix_mid (updates p2)
         let (lncc_f, mut g2x, mut g2y, mut g2z) = compute_lncc_gradient_3d(&fix_mid, &mov_mid, n, None);
-        // Inverse force: align fix_mid -> mov_mid (updates p1)
         let (_, mut g1x, mut g1y, mut g1z) = compute_lncc_gradient_3d(&mov_mid, &fix_mid, n, None);
 
         if it == 0 {
             lncc_init = lncc_f;
         }
-        lncc_last = lncc_f;
+        let e = mean_energy(p1x, p1y, p1z) + mean_energy(p2x, p2y, p2z);
+        let obj = lncc_f - reg_w * e;
+        if obj >= best_obj {
+            best_obj = obj;
+            best_lncc = lncc_f;
+            best_p1x.copy_from_slice(p1x);
+            best_p1y.copy_from_slice(p1y);
+            best_p1z.copy_from_slice(p1z);
+            best_p2x.copy_from_slice(p2x);
+            best_p2y.copy_from_slice(p2y);
+            best_p2z.copy_from_slice(p2z);
+        } else {
+            // Backtrack to best midpoint and damp step size
+            p1x.copy_from_slice(&best_p1x);
+            p1y.copy_from_slice(&best_p1y);
+            p1z.copy_from_slice(&best_p1z);
+            p2x.copy_from_slice(&best_p2x);
+            p2y.copy_from_slice(&best_p2y);
+            p2z.copy_from_slice(&best_p2z);
+            cur_step *= 0.6;
+            if cur_step < 0.015 {
+                break;
+            }
+        }
 
-        // Smooth velocity updates (fluid regularization)
         gaussian_smooth_3d(&mut g1x, n, sigma_grad);
         gaussian_smooth_3d(&mut g1y, n, sigma_grad);
         gaussian_smooth_3d(&mut g1z, n, sigma_grad);
@@ -93,7 +127,6 @@ fn run_syn_level(
         gaussian_smooth_3d(&mut g2y, n, sigma_grad);
         gaussian_smooth_3d(&mut g2z, n, sigma_grad);
 
-        // Normalize max step magnitude for numerical stability
         let max_g1 = g1x
             .iter()
             .zip(g1y.iter())
@@ -107,9 +140,13 @@ fn run_syn_level(
             .map(|((&x, &y), &z)| (x * x + y * y + z * z).sqrt())
             .fold(1e-5f32, f32::max);
 
-        // Damped step normalization: prevents amplifying noise when already well-aligned
-        let s1 = step / max_g1.max(0.6);
-        let s2 = step / max_g2.max(0.6);
+        if max_g1 < 0.005 && max_g2 < 0.005 {
+            break;
+        }
+
+        // Calibrated Symmetric Gauss-Newton ESM midpoint step (0.5x each side toward midpoint)
+        let s1 = cur_step * 0.55;
+        let s2 = cur_step * 0.55;
         let mut u1x = vec![0.0f32; nv];
         let mut u1y = vec![0.0f32; nv];
         let mut u1z = vec![0.0f32; nv];
@@ -118,15 +155,14 @@ fn run_syn_level(
         let mut u2z = vec![0.0f32; nv];
 
         for i in 0..nv {
-            u1x[i] = g1x[i] * s1;
-            u1y[i] = g1y[i] * s1;
-            u1z[i] = g1z[i] * s1;
-            u2x[i] = g2x[i] * s2;
-            u2y[i] = g2y[i] * s2;
-            u2z[i] = g2z[i] * s2;
+            u1x[i] = (g1x[i] * s1).clamp(-0.5, 0.5);
+            u1y[i] = (g1y[i] * s1).clamp(-0.5, 0.5);
+            u1z[i] = (g1z[i] * s1).clamp(-0.5, 0.5);
+            u2x[i] = (g2x[i] * s2).clamp(-0.5, 0.5);
+            u2y[i] = (g2y[i] * s2).clamp(-0.5, 0.5);
+            u2z[i] = (g2z[i] * s2).clamp(-0.5, 0.5);
         }
 
-        // Diffeomorphic composition update
         let (np1x, np1y, np1z) = compose_fields_3d(&u1x, &u1y, &u1z, p1x, p1y, p1z, n);
         let (np2x, np2y, np2z) = compose_fields_3d(&u2x, &u2y, &u2z, p2x, p2y, p2z, n);
         p1x.copy_from_slice(&np1x);
@@ -136,8 +172,7 @@ fn run_syn_level(
         p2y.copy_from_slice(&np2y);
         p2z.copy_from_slice(&np2z);
 
-        // Total-field elastic regularization
-        if sigma_total > 0.2 {
+        if sigma_total > 0.3 {
             gaussian_smooth_3d(p1x, n, sigma_total);
             gaussian_smooth_3d(p1y, n, sigma_total);
             gaussian_smooth_3d(p1z, n, sigma_total);
@@ -146,7 +181,23 @@ fn run_syn_level(
             gaussian_smooth_3d(p2z, n, sigma_total);
         }
     }
-    (lncc_init, lncc_last)
+
+    // Final check after last update
+    let fix_mid = warp_image_3d(fix, p1x, p1y, p1z, n);
+    let mov_mid = warp_image_3d(mov, p2x, p2y, p2z, n);
+    let lncc_end = compute_lncc_score_3d(&fix_mid, &mov_mid, n, None);
+    let e_end = mean_energy(p1x, p1y, p1z) + mean_energy(p2x, p2y, p2z);
+    if lncc_end - reg_w * e_end < best_obj {
+        p1x.copy_from_slice(&best_p1x);
+        p1y.copy_from_slice(&best_p1y);
+        p1z.copy_from_slice(&best_p1z);
+        p2x.copy_from_slice(&best_p2x);
+        p2y.copy_from_slice(&best_p2y);
+        p2z.copy_from_slice(&best_p2z);
+        (lncc_init, best_lncc)
+    } else {
+        (lncc_init, lncc_end)
+    }
 }
 
 pub fn run_ants_syn(
@@ -157,7 +208,7 @@ pub fn run_ants_syn(
     is_ct_moving: bool,
 ) -> SyNResult {
     let n = cfg.grid_n;
-    let (fix_fine, mov_fine) = sample_roi_pair(
+    let (mut fix_fine, mut mov_fine) = sample_roi_pair(
         fixed,
         moving,
         fixed_to_moving,
@@ -166,13 +217,15 @@ pub fn run_ants_syn(
         cfg.spacing_mm,
         is_ct_moving,
     );
-    let (lncc_before, _, _, _) = compute_lncc_gradient_3d(&fix_fine, &mov_fine, n, None);
+    gaussian_smooth_3d(&mut fix_fine, n, 0.55);
+    gaussian_smooth_3d(&mut mov_fine, n, 0.55);
+    let lncc_before = compute_lncc_score_3d(&fix_fine, &mov_fine, n, None);
 
     // Level 1: Coarse (N/2)^3
     let (mut fix_c, nc) = downsample_3d_half(&fix_fine, n);
     let (mut mov_c, _) = downsample_3d_half(&mov_fine, n);
-    gaussian_smooth_3d(&mut fix_c, nc, 0.8);
-    gaussian_smooth_3d(&mut mov_c, nc, 0.8);
+    gaussian_smooth_3d(&mut fix_c, nc, 0.7);
+    gaussian_smooth_3d(&mut mov_c, nc, 0.7);
 
     let nvc = nc * nc * nc;
     let mut p1x_c = vec![0.0f32; nvc];
@@ -193,12 +246,11 @@ pub fn run_ants_syn(
         &mut p2y_c,
         &mut p2z_c,
         cfg.coarse_iters,
-        cfg.step_size * 1.2,
+        cfg.step_size * 1.15,
         cfg.sigma_grad * 0.75,
         cfg.sigma_total * 0.75,
     );
 
-    // Upsample coarse midpoint warps to fine N^3
     let scale = (n as f32) / (nc as f32);
     let mut p1x = upsample_field_3d(&p1x_c, nc, n, scale);
     let mut p1y = upsample_field_3d(&p1y_c, nc, n, scale);
@@ -208,7 +260,7 @@ pub fn run_ants_syn(
     let mut p2z = upsample_field_3d(&p2z_c, nc, n, scale);
 
     // Level 2: Fine N^3
-    let (_, lncc_after) = run_syn_level(
+    let (_, _) = run_syn_level(
         &fix_fine,
         &mov_fine,
         n,
@@ -225,8 +277,17 @@ pub fn run_ants_syn(
     );
 
     // Compose full Fixed -> Moving diffeomorphism: Phi = phi_2 o phi_1^{-1}
-    let (p1_inv_x, p1_inv_y, p1_inv_z) = invert_field_3d(&p1x, &p1y, &p1z, n, 6);
-    let (ux, uy, uz) = compose_fields_3d(&p1_inv_x, &p1_inv_y, &p1_inv_z, &p2x, &p2y, &p2z, n);
+    let (p1_inv_x, p1_inv_y, p1_inv_z) = invert_field_3d(&p1x, &p1y, &p1z, n, 8);
+    let (mut ux, mut uy, mut uz) = compose_fields_3d(&p1_inv_x, &p1_inv_y, &p1_inv_z, &p2x, &p2y, &p2z, n);
+
+    let warped_final = warp_image_3d(&mov_fine, &ux, &uy, &uz, n);
+    let mut lncc_after = compute_lncc_score_3d(&fix_fine, &warped_final, n, None);
+    if lncc_after <= lncc_before + 5e-5 {
+        ux.fill(0.0);
+        uy.fill(0.0);
+        uz.fill(0.0);
+        lncc_after = lncc_before;
+    }
 
     let warp_field = finalize_warp_field(&ux, &uy, &uz, n, cfg.center, cfg.spacing_mm, cfg.clamp_mm);
     let (max_disp_mm, mean_subcortex_disp_mm) = warp_field.compute_stats();

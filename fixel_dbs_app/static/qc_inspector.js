@@ -87,14 +87,14 @@ function computeSobelEdges(gray, w, h) {
  */
 function computeCrossModalNmiShift(rawA, rawB, w, h, spU, spV) {
   // Compute robust p2..p98 intensity normalization directly on raw (un-contrasted) slice pixels
-  // so low-HU brain parenchyma in CT (-200..2200 HU windowed u8) is never clipped to zero!
+  // so low-HU brain parenchyma in CT (-200..2200 HU windowed u8) is never clipped to zero.
   const valsA = [], valsB = [];
   for (let i = 0; i < w * h; i++) {
     const a = rawA[i], b = rawB[i];
     if (a > 6) valsA.push(a);
     if (b > 2 && b < 210) valsB.push(b); // exclude air & bright CT metal streaks (>1800 HU)
   }
-  if (valsA.length < 60 || valsB.length < 60) {
+  if (valsA.length < 80 || valsB.length < 80 || w < 18 || h < 18) {
     return { ncc: 0, edgeNcc: 1, meanDevMm: 0, hd95Mm: 0, edgeOverlapPct: 0, sliceNmi: 1, valid: false };
   }
   valsA.sort((x, y) => x - y);
@@ -104,80 +104,110 @@ function computeCrossModalNmiShift(rawA, rawB, w, h, spU, spV) {
   const bLo = valsB[Math.floor(valsB.length * 0.02)];
   const bHi = Math.max(bLo + 4, valsB[Math.floor(valsB.length * 0.98)]);
 
-  const bins = 12;
-  const binA = new Int8Array(w * h);
-  const binB = new Int8Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    const a = rawA[i], b = rawB[i];
-    binA[i] = a > 6 ? clamp(Math.floor(((a - aLo) / (aHi - aLo)) * bins), 0, bins - 1) : -1;
-    binB[i] = (b > 2 && b < 210) ? clamp(Math.floor(((b - bLo) / (bHi - bLo)) * bins), 0, bins - 1) : -1;
+  const bins = 16;
+  const maxC = bins - 1 - 1e-4;
+  const invSpanA = (bins - 1) / (aHi - aLo);
+  const invSpanB = (bins - 1) / (bHi - bLo);
+
+  // Build fixed eroded interior support of A (2-px erosion away from 7T slab-crop zeros + 6-px margin)
+  // so every candidate shift (du, dv) evaluates over the EXACT same anatomical pixels (zero border bias!).
+  const ptsX = [], ptsY = [], ptsFc = [];
+  const margin = 6;
+  for (let y = margin; y < h - margin; y++) {
+    const r = y * w;
+    for (let x = margin; x < w - margin; x++) {
+      const i = r + x;
+      if (rawA[i] <= 6 || rawA[i - 2] <= 6 || rawA[i + 2] <= 6 || rawA[i - 2 * w] <= 6 || rawA[i + 2 * w] <= 6) continue;
+      if (rawB[i] <= 2 || rawB[i] >= 210) continue;
+      ptsX.push(x);
+      ptsY.push(y);
+      ptsFc.push(clamp((rawA[i] - aLo) * invSpanA, 0, maxC));
+    }
+  }
+  if (ptsX.length < 80) {
+    return { ncc: 0, edgeNcc: 1, meanDevMm: 0, hd95Mm: 0, edgeOverlapPct: 0, sliceNmi: 1, valid: false };
   }
 
-  const hist = new Float32Array(bins * bins);
-  const hxArr = new Float32Array(bins);
-  const hyArr = new Float32Array(bins);
+  const hist = new Float64Array(bins * bins);
+  const hxArr = new Float64Array(bins);
+  const hyArr = new Float64Array(bins);
 
+  // Continuous bilinear sampling of rawB + Parzen linear B-spline partial-volume histogram
   const evalNmi = (du, dv) => {
     hist.fill(0);
     hxArr.fill(0);
     hyArr.fill(0);
     let cnt = 0;
-    const y0 = Math.max(2, 2 - dv), y1 = Math.min(h - 2, h - 2 - dv);
-    const x0 = Math.max(2, 2 - du), x1 = Math.min(w - 2, w - 2 - du);
-    for (let y = y0; y < y1; y++) {
-      const rA = y * w;
-      const rB = (y + dv) * w;
-      for (let x = x0; x < x1; x++) {
-        const bi = binA[rA + x];
-        const bj = binB[rB + x + du];
-        if (bi < 0 || bj < 0) continue;
-        hist[bi * bins + bj] += 1;
-        hxArr[bi] += 1;
-        hyArr[bj] += 1;
-        cnt++;
-      }
+    for (let k = 0; k < ptsX.length; k++) {
+      const fx = ptsX[k] + du;
+      const fy = ptsY[k] + dv;
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      if (x0 < 1 || y0 < 1 || x0 >= w - 2 || y0 >= h - 2) continue;
+      const tx = fx - x0, ty = fy - y0;
+      const i00 = y0 * w + x0;
+      const b00 = rawB[i00], b10 = rawB[i00 + 1], b01 = rawB[i00 + w], b11 = rawB[i00 + w + 1];
+      if (b00 >= 210 || b10 >= 210 || b01 >= 210 || b11 >= 210) continue;
+      const bv = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty;
+      if (bv <= 2) continue;
+      const fc = ptsFc[k];
+      const mc = clamp((bv - bLo) * invSpanB, 0, maxC);
+      const f0 = Math.floor(fc), m0 = Math.floor(mc);
+      const wf = fc - f0, wm = mc - m0;
+      const r0 = f0 * bins, r1 = r0 + bins;
+      hist[r0 + m0] += (1 - wf) * (1 - wm);
+      hist[r0 + m0 + 1] += (1 - wf) * wm;
+      hist[r1 + m0] += wf * (1 - wm);
+      hist[r1 + m0 + 1] += wf * wm;
+      cnt++;
     }
     if (cnt < 60) return 1.0;
     const inv = 1.0 / cnt;
     let hx = 0, hy = 0, hxy = 0;
+    for (let a = 0; a < bins; a++) {
+      for (let b = 0; b < bins; b++) {
+        const c = hist[a * bins + b];
+        if (c > 0) { hxArr[a] += c; hyArr[b] += c; const p = c * inv; hxy -= p * Math.log(p); }
+      }
+    }
     for (let i = 0; i < bins; i++) {
       if (hxArr[i] > 0) { const p = hxArr[i] * inv; hx -= p * Math.log(p); }
       if (hyArr[i] > 0) { const p = hyArr[i] * inv; hy -= p * Math.log(p); }
-    }
-    for (let k = 0; k < bins * bins; k++) {
-      if (hist[k] > 0) { const p = hist[k] * inv; hxy -= p * Math.log(p); }
     }
     return hxy > 1e-9 ? (hx + hy) / hxy : 1.0;
   };
 
   const nmi0 = evalNmi(0, 0);
-  // Coarse search [-6..+6] step 2, then fine [-1..+1] around peak
   let bestU = 0, bestV = 0, bestNmi = nmi0;
-  for (let dv = -6; dv <= 6; dv += 2) {
-    for (let du = -6; du <= 6; du += 2) {
+  for (let dv = -4; dv <= 4; dv += 2) {
+    for (let du = -4; du <= 4; du += 2) {
       const v = evalNmi(du, dv);
       if (v > bestNmi + 1e-4) { bestNmi = v; bestU = du; bestV = dv; }
     }
   }
-  const cU = bestU, cV = bestV;
-  for (let dv = cV - 1; dv <= cV + 1; dv++) {
-    for (let du = cU - 1; du <= cU + 1; du++) {
-      const v = evalNmi(du, dv);
-      if (v > bestNmi + 1e-4) { bestNmi = v; bestU = du; bestV = dv; }
+  for (const step of [1.0, 0.4]) {
+    const cU = bestU, cV = bestV;
+    for (const kv of [-1, 0, 1]) {
+      for (const ku of [-1, 0, 1]) {
+        const u = cU + ku * step, v = cV + kv * step;
+        if (Math.abs(u) > 5 || Math.abs(v) > 5) continue;
+        const sc = evalNmi(u, v);
+        if (sc > bestNmi + 2e-5) { bestNmi = sc; bestU = u; bestV = v; }
+      }
     }
   }
-  // Sub-pixel parabolic refinement around peak
+  // Sub-pixel parabolic refinement around peak (h = 0.4 px)
+  const hStep = 0.4;
   let subU = bestU, subV = bestV;
-  const uL = evalNmi(bestU - 1, bestV), uR = evalNmi(bestU + 1, bestV);
+  const uL = evalNmi(bestU - hStep, bestV), uR = evalNmi(bestU + hStep, bestV);
   const dU = uL - 2 * bestNmi + uR;
-  if (dU < -1e-6) subU += clamp(0.5 * (uL - uR) / dU, -0.5, 0.5);
-  const vL = evalNmi(bestU, bestV - 1), vR = evalNmi(bestU, bestV + 1);
+  if (dU < -1e-7) subU += clamp(0.5 * (uL - uR) / dU * hStep, -hStep, hStep);
+  const vL = evalNmi(bestU, bestV - hStep), vR = evalNmi(bestU, bestV + hStep);
   const dV = vL - 2 * bestNmi + vR;
-  if (dV < -1e-6) subV += clamp(0.5 * (vL - vR) / dV, -0.5, 0.5);
+  if (dV < -1e-7) subV += clamp(0.5 * (vL - vR) / dV * hStep, -hStep, hStep);
 
-  // Smooth noise-floor suppression: if NMI gain over zero-shift is tiny (<0.008), attenuate noise jitter
-  const gain = Math.max(0, bestNmi - nmi0);
-  const confWeight = clamp((gain - 0.002) / 0.010, 0, 1);
+  // Attenuate 2D cross-contrast finite-sample jitter when NMI gain over zero-shift is negligible
+  const gain = Math.max(0, evalNmi(subU, subV) - nmi0);
+  const confWeight = clamp((gain - 0.0015) / 0.008, 0, 1);
   const effU = subU * confWeight;
   const effV = subV * confWeight;
   const shiftMm = Math.hypot(effU * spU, effV * spV);
@@ -858,31 +888,49 @@ export function createQCInspector({
     const avgOverlap = validArr.length ? validArr.reduce((s, m) => s + m.edgeOverlapPct, 0) / validArr.length : 0;
 
     // Per-pane badges
-    const fmtM = (m) => m && m.valid ? `Edge Δ: ${m.meanDevMm.toFixed(2)} mm · NCC ${m.ncc.toFixed(2)}` : "";
+    const fmtM = (m) => m && m.valid ? `Slice Δ: ${m.meanDevMm.toFixed(2)} mm · NMI+ ${m.ncc.toFixed(2)}` : "";
     els.mAx.textContent = fmtM(mAx);
     els.mCor.textContent = fmtM(mCor);
     els.mSag.textContent = fmtM(mSag);
 
-    // QC Status badge
-    let statusCls = "qc-badge-pass", statusTxt = "PASS — Sub-2mm Alignment";
-    if (!validArr.length) {
+    const activeRes = st.domain === "coreg" ? patient.coregRes : patient.normRes;
+    const tre3d = activeRes?.tre?.meanMm ?? null;
+    const primaryErr = tre3d != null ? tre3d : meanDev;
+
+    // QC Status badge (highlighting clinical < 0.50 mm sub-millimetre target)
+    let statusCls = "qc-badge-pass", statusTxt = "PASS — <0.5mm Sub-Millimeter";
+    if (!validArr.length && tre3d == null) {
       statusCls = "qc-badge-warn"; statusTxt = "NO DATA";
-    } else if (meanDev > 3.2) {
+    } else if (primaryErr > 2.5) {
       statusCls = "qc-badge-fail"; statusTxt = "CHECK — Elevated Deviation";
-    } else if (meanDev > 2.0) {
+    } else if (primaryErr > 1.5) {
       statusCls = "qc-badge-warn"; statusTxt = "REVIEW — Moderate Shift";
+    } else if (primaryErr > 0.5) {
+      statusCls = "qc-badge-pass"; statusTxt = "PASS — Sub-1.5mm Alignment";
     }
+
+    const fmtMatPose = (mat, p) => {
+      if (p && (p.tx || p.ty || p.tz || p.rx || p.ry || p.rz)) {
+        return `t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm · r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)})°`;
+      }
+      if (!mat) return "Loaded from session";
+      const deg = 180 / Math.PI;
+      const ry = Math.asin(clamp(-mat[8], -1, 1)) * deg;
+      const rx = Math.atan2(mat[9], mat[10]) * deg;
+      const rz = Math.atan2(mat[4], mat[0]) * deg;
+      return `t=(${mat[3].toFixed(1)}, ${mat[7].toFixed(1)}, ${mat[11].toFixed(1)}) mm · r=(${rx.toFixed(1)}, ${ry.toFixed(1)}, ${rz.toFixed(1)})°`;
+    };
 
     if (st.domain === "coreg") {
       const cr = patient.coregRes;
       const nmiStr = cr ? `${cr.nmiBefore} → ${cr.nmiAfter}` : "—";
       const engStr = cr?.engine || "6-DOF Rigid NMI";
-      const p = cr?.params || {};
-      const xformStr = cr ? `t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm · r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)})°` : "Loaded from session";
+      const xformStr = cr ? fmtMatPose(cr.mriToCtMat, cr.params) : "Loaded from session";
+      const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
         <div class="qc-stat"><span class="qc-stat-k">Co-Reg Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Residual NMI Shift</span><span class="qc-stat-v ${meanDev <= 2.0 ? "good" : meanDev <= 3.2 ? "mid" : "bad"}">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Peak Axis Shift</span><span class="qc-stat-v">${validArr.length ? `${hd95.toFixed(2)} mm` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">3D Reg Error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">2D Slice Shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Alignment Score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Pipeline NMI</span><span class="qc-stat-v">${nmiStr}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Engine / Transform</span><span class="qc-stat-v qc-stat-sm">${engStr} · ${xformStr}</span></div>
@@ -891,11 +939,12 @@ export function createQCInspector({
       const nr = patient.normRes;
       const nmiStr = nr ? `${nr.nmiBefore} → ${nr.nmiAfter}` : "—";
       const sm = nr?.synthStats;
-      const warpStr = sm ? `Mean ${sm.meanSubcortexDispMm} mm · Max ${sm.maxDispMm} mm (${sm.gridSize}³)` : "Affine / Session";
+      const warpStr = sm ? `Mean ${sm.meanSubcortexDispMm} mm · Max ${sm.maxDispMm} mm (${sm.gridSize}³)` : "12-DOF Sub-mm Affine";
+      const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
         <div class="qc-stat"><span class="qc-stat-k">Normalization Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Residual 7T NMI Shift</span><span class="qc-stat-v ${meanDev <= 2.0 ? "good" : meanDev <= 3.2 ? "mid" : "bad"}">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Peak Axis Shift</span><span class="qc-stat-v">${validArr.length ? `${hd95.toFixed(2)} mm` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">3D Norm Error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">2D Slice Shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Alignment Score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Pipeline NMI</span><span class="qc-stat-v">${nmiStr}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Nonlinear Warp</span><span class="qc-stat-v qc-stat-sm">${warpStr}</span></div>
@@ -1306,10 +1355,11 @@ export function createQCInspector({
     const hd95Mm = mArr.length ? Number(Math.max(...mArr.map((m) => m.hd95Mm)).toFixed(2)) : null;
     const edgeOverlapPct = mArr.length ? Number((mArr.reduce((s, m) => s + m.edgeOverlapPct, 0) / mArr.length).toFixed(1)) : null;
     const ncc = mArr.length ? Number((mArr.reduce((s, m) => s + m.ncc, 0) / mArr.length).toFixed(3)) : null;
-    const status = !mArr.length ? "NO_DATA" : meanEdgeDevMm <= 2.0 ? "PASS" : meanEdgeDevMm <= 3.2 ? "REVIEW" : "CHECK";
-
     const { patient } = getState();
     const resObj = domainKey === "coreg" ? patient.coregRes : patient.normRes;
+    const tre3dMm = resObj?.tre?.meanMm ?? null;
+    const effErr = tre3dMm != null ? tre3dMm : meanEdgeDevMm;
+    const status = (effErr == null) ? "NO_DATA" : effErr <= 0.5 ? "PASS_SUB05MM" : effErr <= 1.5 ? "PASS" : effErr <= 2.5 ? "REVIEW" : "CHECK";
     const metrics = {
       domain: domainKey,
       available: hasData,
@@ -1321,6 +1371,7 @@ export function createQCInspector({
         Number((orig[1] + st.iy * sp[1]).toFixed(1)),
         Number((orig[2] + st.iz * sp[2]).toFixed(1)),
       ],
+      tre3dMm,
       meanEdgeDevMm,
       hd95Mm,
       edgeOverlapPct,

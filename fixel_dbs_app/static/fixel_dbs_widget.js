@@ -4,6 +4,7 @@ import {
   benchmarkCoregistrationEngines,
   benchmarkNormalizationEngines,
   buildMniRefVolume,
+  composeMniToPostopWarp,
   coregisterCTtoMRI,
   detectPostopModality,
   estimateLeadOrientationCT,
@@ -277,6 +278,8 @@ function render({ model, el }) {
     coregEngine: "rigid_6dof",
     normEngine: "fireants",
     warpField: null,
+    coregWarpField: null,
+    postopWarpField: null,
     mriToCtMat: mat4Identity(),
     mniToNativeMriMat: mat4Identity(),
     warpedMriU8: null,
@@ -1413,14 +1416,16 @@ function render({ model, el }) {
     if (patient.mriVol && mriMeta.shape) {
       patient.warpedMriU8 = resampleToSubcortexGrid(patient.mriVol, patient.mniToNativeMriMat, mriMeta, patient.warpNudge, false, patient.warpField);
     }
+    patient.postopWarpField = composeMniToPostopWarp(patient.mniToNativeMriMat, patient.warpField, patient.coregWarpField);
     if (patient.ctVol && mriMeta.shape) {
       const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
       const isCT = patient.postopModality === "ct";
-      patient.warpedCtU8 = resampleToSubcortexGrid(patient.ctVol, mniToPost, mriMeta, patient.warpNudge, isCT, patient.warpField);
+      const postWarp = patient.postopWarpField;
+      patient.warpedCtU8 = resampleToSubcortexGrid(patient.ctVol, mniToPost, mriMeta, patient.warpNudge, isCT, postWarp);
       if (refitLeads) {
         const res = isCT
-          ? reconstructLeadsFromCT(patient.ctVol, mniToPost, patient.warpNudge, patient.huThreshold, patient.warpField)
-          : reconstructLeadsFromPostopMRI(patient.ctVol, patient.mriVol, mniToPost, patient.mniToNativeMriMat, patient.warpNudge, patient.mriVoidCutoff, patient.warpField);
+          ? reconstructLeadsFromCT(patient.ctVol, mniToPost, patient.warpNudge, patient.huThreshold, postWarp)
+          : reconstructLeadsFromPostopMRI(patient.ctVol, patient.mriVol, mniToPost, patient.mniToNativeMriMat, patient.warpNudge, patient.mriVoidCutoff, postWarp);
         patient.leadRes = res;
         updateCtArtifactCloud(res.artifactPoints);
         if (res.left && leads[0]) {
@@ -2098,16 +2103,16 @@ function render({ model, el }) {
             <table style="width:100%;border-collapse:collapse;text-align:right;">
               <thead><tr style="color:var(--muted);border-bottom:1px solid var(--border);">
                 <th style="text-align:left;padding:3px 6px;white-space:nowrap;">Engine</th>
+                <th style="padding:3px 4px;white-space:nowrap;">Err</th>
                 <th style="padding:3px 4px;white-space:nowrap;">NMI</th>
-                <th style="padding:3px 4px;white-space:nowrap;">ΔNMI</th>
                 <th style="padding:3px 6px;white-space:nowrap;">ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareCoregResults.map((row, idx) => `
                   <tr data-cmp-coreg="${row.id}" style="cursor:pointer;border-top:1px solid rgba(148,163,184,0.12);${idx === 0 ? "background:rgba(56,189,248,0.18);font-weight:700;color:#7dd3fc;" : ""}">
                     <td style="text-align:left;padding:3px 6px;white-space:nowrap;">${row.label}</td>
+                    <td style="padding:3px 4px;color:${(row.treMm ?? 1) < 0.5 ? "#4ade80" : "#fbbf24"};">${row.treMm != null ? `${row.treMm.toFixed(2)}mm` : "—"}</td>
                     <td style="padding:3px 4px;">${row.nmiAfter.toFixed(3)}</td>
-                    <td style="padding:3px 4px;">+${row.deltaNmi.toFixed(3)}</td>
                     <td style="padding:3px 6px;">${row.elapsedMs}</td>
                   </tr>
                 `).join("")}
@@ -2123,16 +2128,16 @@ function render({ model, el }) {
             <table style="width:100%;border-collapse:collapse;text-align:right;">
               <thead><tr style="color:var(--muted);border-bottom:1px solid var(--border);">
                 <th style="text-align:left;padding:3px 6px;white-space:nowrap;">Engine</th>
+                <th style="padding:3px 4px;white-space:nowrap;">Err</th>
                 <th style="padding:3px 4px;white-space:nowrap;">NMI</th>
-                <th style="padding:3px 4px;white-space:nowrap;">SubNCC</th>
                 <th style="padding:3px 6px;white-space:nowrap;">ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareResults.map((row, idx) => `
                   <tr data-cmp-norm="${row.id}" style="cursor:pointer;border-top:1px solid rgba(148,163,184,0.12);${idx === 0 ? "background:rgba(74,222,128,0.18);font-weight:700;color:#4ade80;" : ""}">
                     <td style="text-align:left;padding:3px 6px;white-space:nowrap;">${row.label}</td>
+                    <td style="padding:3px 4px;color:${(row.treMm ?? 1) < 0.5 ? "#4ade80" : "#fbbf24"};">${row.treMm != null ? `${row.treMm.toFixed(2)}mm` : "—"}</td>
                     <td style="padding:3px 4px;">${row.cbNmi.toFixed(3)}</td>
-                    <td style="padding:3px 4px;">${row.cbNcc.toFixed(3)}</td>
                     <td style="padding:3px 6px;">${row.elapsedMs}</td>
                   </tr>
                 `).join("")}
@@ -2305,7 +2310,9 @@ function render({ model, el }) {
             );
             patient.coregRes = cr;
             patient.mriToCtMat = cr.mriToCtMat;
-            lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b> (${cr.engine || "6-DOF Rigid NMI"}): NMI ${cr.nmiBefore}→${cr.nmiAfter} (${cr.elapsedMs} ms)`);
+            patient.coregWarpField = cr.coregWarpField || null;
+            const cErr = cr.tre?.meanMm != null ? ` · <span style="color:${cr.tre.meanMm < 0.5 ? "#4ade80" : "#fbbf24"}">err ${cr.tre.meanMm.toFixed(2)} mm</span>` : "";
+            lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b> (${cr.engine || "6-DOF Rigid NMI"}): NMI ${cr.nmiBefore}→${cr.nmiAfter}${cErr} (${cr.elapsedMs} ms)`);
           }
           let onnxBuf = null;
           if (patient.normEngine === "synthmorph_builtin") {
@@ -2349,7 +2356,8 @@ function render({ model, el }) {
           patient.normRes = nr;
           patient.mniToNativeMriMat = nr.mniToNativeMriMat;
           patient.warpField = nr.warpField || null;
-          lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter} (${nr.elapsedMs} ms)`);
+          const nErr = nr.tre?.meanMm != null ? ` · <span style="color:${nr.tre.meanMm < 0.5 ? "#4ade80" : "#fbbf24"}">err ${nr.tre.meanMm.toFixed(2)} mm</span>` : "";
+          lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter}${nErr} (${nr.elapsedMs} ms)`);
 
           patient.sliceSource = patient.ctVol ? "blend" : "patient_mri";
           showSlices2D = true;
@@ -2383,7 +2391,7 @@ function render({ model, el }) {
               const oRes = estimateLeadOrientationCT(patient.ctVol, mniToPost, ld, {
                 method: ctOrientMethod,
                 warpNudge: patient.warpNudge,
-                warpField: patient.warpField,
+                warpField: patient.postopWarpField || patient.warpField,
               });
               orientState.results[ld.id] = oRes;
               ld.rotDeg = oRes.angleDeg;
@@ -2453,6 +2461,7 @@ function render({ model, el }) {
           patient.coregEngine = bestC.id;
           patient.coregRes = bestC.coregResult;
           patient.mriToCtMat = bestC.coregResult.mriToCtMat;
+          patient.coregWarpField = bestC.coregResult.coregWarpField || null;
         }
         if (bestN?.normResult) {
           patient.normEngine = bestN.id;
@@ -2472,6 +2481,7 @@ function render({ model, el }) {
           patient.coregEngine = row.id;
           patient.coregRes = row.coregResult;
           patient.mriToCtMat = row.coregResult.mriToCtMat;
+          patient.coregWarpField = row.coregResult.coregWarpField || null;
           refreshPatientWarpedVolumes(Boolean(patient.ctVol));
           renderSidebar();
         });
@@ -3086,7 +3096,7 @@ function render({ model, el }) {
           method: ["template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method) ? orientState.method : "template_ncc_rust",
           markerDistMm: dist,
           warpNudge: patient.warpNudge,
-          warpField: patient.warpField,
+          warpField: patient.postopWarpField || patient.warpField,
         });
         orientState.results[targetLead.id] = res;
         targetLead.rotDeg = res.angleDeg;
@@ -3163,10 +3173,13 @@ function render({ model, el }) {
           patient.ctVol = demo.ctVol;
           patient.postopModality = "ct";
           const cr = await coregisterCTtoMRI(patient.ctVol, patient.mriVol, true, () => {}, "ct");
+          patient.coregRes = cr;
           patient.mriToCtMat = cr.mriToCtMat;
+          patient.coregWarpField = cr.coregWarpField || null;
           const nr = await normalizeMRItoMNI(patient.mriVol, mniRefVol, {}, () => {});
+          patient.normRes = nr;
           patient.mniToNativeMriMat = nr.mniToNativeMriMat;
-          patient.warpField = null;
+          patient.warpField = nr.warpField || null;
           refreshPatientWarpedVolumes(true);
           const msgs = [];
           for (const ld of leads) {

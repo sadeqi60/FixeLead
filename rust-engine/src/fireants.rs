@@ -1,16 +1,10 @@
 //! Native Rust FireANTs (Adaptive Riemannian Optimization on Diff(Omega)) Engine
 //! Reference: Jena et al., "FireANTs: Adaptive Riemannian Optimization for Multi-Scale Diffeomorphic Registration"
-//!
-//! Algorithm:
-//!   - Multi-scale pyramid (N/2 -> N)
-//!   - Maintains Riemannian Adam first & second moments (m_t, v_t) in the tangent space of Diff(Omega)
-//!   - Computes analytical LNCC gradient of warped moving image
-//!   - Adaptive tangent-space Adam update with bias correction + Gaussian smoothing
-//!   - Lie-group diffeomorphic composition: phi_{t+1} = phi_t o (Id + delta_u_t)
 
 use crate::volume::{
-    compose_fields_3d, compute_lncc_gradient_3d, downsample_3d_half, finalize_warp_field,
-    gaussian_smooth_3d, sample_roi_pair, upsample_field_3d, warp_image_3d, Volume, WarpField,
+    compose_fields_3d, compute_lncc_gradient_3d, compute_lncc_score_3d, downsample_3d_half,
+    finalize_warp_field, gaussian_smooth_3d, sample_roi_pair, upsample_field_3d, warp_image_3d,
+    Volume, WarpField,
 };
 
 #[derive(Clone, Debug)]
@@ -32,15 +26,15 @@ impl Default for FireANTsConfig {
     fn default() -> Self {
         Self {
             grid_n: 48,
-            spacing_mm: 2.0,
-            center: [0.0, -14.0, -4.0],
-            coarse_iters: 16,
-            fine_iters: 14,
-            lr: 0.35,
-            beta1: 0.9,
-            beta2: 0.999,
+            spacing_mm: 2.8,
+            center: [0.0, -20.0, 4.0],
+            coarse_iters: 22,
+            fine_iters: 20,
+            lr: 0.28,
+            beta1: 0.80,
+            beta2: 0.98,
             smooth_grad_sigma: 1.8,
-            smooth_warp_sigma: 0.6,
+            smooth_warp_sigma: 0.55,
             clamp_mm: 15.0,
         }
     }
@@ -52,6 +46,18 @@ pub struct FireANTsResult {
     pub lncc_after: f32,
     pub max_disp_mm: f64,
     pub mean_subcortex_disp_mm: f64,
+}
+
+#[inline]
+fn mean_energy(ux: &[f32], uy: &[f32], uz: &[f32]) -> f32 {
+    let n = ux.len().max(1) as f64;
+    let s: f64 = ux
+        .iter()
+        .zip(uy.iter())
+        .zip(uz.iter())
+        .map(|((&x, &y), &z)| (x * x + y * y + z * z) as f64)
+        .sum();
+    (s / n) as f32
 }
 
 fn run_fireants_level(
@@ -76,11 +82,18 @@ fn run_fireants_level(
     let mut vy = vec![0.0f32; nv];
     let mut vz = vec![0.0f32; nv];
 
-    let eps = 0.05f32;
+    let eps = 0.08f32;
+    let reg_w = 0.00015f32;
     let mut b1_pow = 1.0f32;
     let mut b2_pow = 1.0f32;
     let mut lncc_init = 0.0f32;
-    let mut lncc_last = 0.0f32;
+
+    let mut best_ux = ux.to_vec();
+    let mut best_uy = uy.to_vec();
+    let mut best_uz = uz.to_vec();
+    let mut best_obj = f32::NEG_INFINITY;
+    let mut best_lncc = 0.0f32;
+    let mut cur_lr = lr;
 
     for it in 0..iters {
         let warped = warp_image_3d(mov, ux, uy, uz, n);
@@ -88,12 +101,37 @@ fn run_fireants_level(
         if it == 0 {
             lncc_init = lncc;
         }
-        lncc_last = lncc;
 
-        // Smooth Riemannian gradient in tangent space
+        let obj = lncc - reg_w * mean_energy(ux, uy, uz);
+        if obj >= best_obj {
+            best_obj = obj;
+            best_lncc = lncc;
+            best_ux.copy_from_slice(ux);
+            best_uy.copy_from_slice(uy);
+            best_uz.copy_from_slice(uz);
+        } else {
+            ux.copy_from_slice(&best_ux);
+            uy.copy_from_slice(&best_uy);
+            uz.copy_from_slice(&best_uz);
+            cur_lr *= 0.6;
+            if cur_lr < 0.02 {
+                break;
+            }
+        }
+
         gaussian_smooth_3d(&mut gx, n, smooth_grad);
         gaussian_smooth_3d(&mut gy, n, smooth_grad);
         gaussian_smooth_3d(&mut gz, n, smooth_grad);
+
+        let max_g = gx
+            .iter()
+            .zip(gy.iter())
+            .zip(gz.iter())
+            .map(|((&x, &y), &z)| (x * x + y * y + z * z).sqrt())
+            .fold(0.0f32, f32::max);
+        if max_g < 0.005 {
+            break;
+        }
 
         b1_pow *= beta1;
         b2_pow *= beta2;
@@ -121,25 +159,33 @@ fn run_fireants_level(
             let vhy = vy[i] * inv_b2;
             let vhz = vz[i] * inv_b2;
 
-            dux[i] = (lr * mhx / (vhx.sqrt() + eps)).clamp(-0.6, 0.6);
-            duy[i] = (lr * mhy / (vhy.sqrt() + eps)).clamp(-0.6, 0.6);
-            duz[i] = (lr * mhz / (vhz.sqrt() + eps)).clamp(-0.6, 0.6);
+            dux[i] = (cur_lr * mhx / (vhx.sqrt() + eps)).clamp(-0.45, 0.45);
+            duy[i] = (cur_lr * mhy / (vhy.sqrt() + eps)).clamp(-0.45, 0.45);
+            duz[i] = (cur_lr * mhz / (vhz.sqrt() + eps)).clamp(-0.45, 0.45);
         }
 
-        // Lie-group composition: phi_{t+1} = (Id + du) o phi_t
         let (nx, ny, nz) = compose_fields_3d(&dux, &duy, &duz, ux, uy, uz, n);
         ux.copy_from_slice(&nx);
         uy.copy_from_slice(&ny);
         uz.copy_from_slice(&nz);
 
-        if smooth_warp > 0.2 {
+        if smooth_warp > 0.3 {
             gaussian_smooth_3d(ux, n, smooth_warp);
             gaussian_smooth_3d(uy, n, smooth_warp);
             gaussian_smooth_3d(uz, n, smooth_warp);
         }
     }
 
-    (lncc_init, lncc_last)
+    let warped = warp_image_3d(mov, ux, uy, uz, n);
+    let lncc_end = compute_lncc_score_3d(fix, &warped, n, None);
+    if lncc_end - reg_w * mean_energy(ux, uy, uz) < best_obj {
+        ux.copy_from_slice(&best_ux);
+        uy.copy_from_slice(&best_uy);
+        uz.copy_from_slice(&best_uz);
+        (lncc_init, best_lncc)
+    } else {
+        (lncc_init, lncc_end)
+    }
 }
 
 pub fn run_fireants(
@@ -150,7 +196,7 @@ pub fn run_fireants(
     is_ct_moving: bool,
 ) -> FireANTsResult {
     let n = cfg.grid_n;
-    let (fix_fine, mov_fine) = sample_roi_pair(
+    let (mut fix_fine, mut mov_fine) = sample_roi_pair(
         fixed,
         moving,
         fixed_to_moving,
@@ -159,9 +205,10 @@ pub fn run_fireants(
         cfg.spacing_mm,
         is_ct_moving,
     );
-    let (lncc_before, _, _, _) = compute_lncc_gradient_3d(&fix_fine, &mov_fine, n, None);
+    gaussian_smooth_3d(&mut fix_fine, n, 0.55);
+    gaussian_smooth_3d(&mut mov_fine, n, 0.55);
+    let lncc_before = compute_lncc_score_3d(&fix_fine, &mov_fine, n, None);
 
-    // Coarse scale (N/2)^3
     let (mut fix_c, nc) = downsample_3d_half(&fix_fine, n);
     let (mut mov_c, _) = downsample_3d_half(&mov_fine, n);
     gaussian_smooth_3d(&mut fix_c, nc, 0.7);
@@ -183,8 +230,8 @@ pub fn run_fireants(
         cfg.lr * 1.15,
         cfg.beta1,
         cfg.beta2,
-        cfg.smooth_grad_sigma * 0.7,
-        cfg.smooth_warp_sigma * 0.7,
+        cfg.smooth_grad_sigma * 0.75,
+        cfg.smooth_warp_sigma * 0.75,
     );
 
     let scale = (n as f32) / (nc as f32);
@@ -192,8 +239,7 @@ pub fn run_fireants(
     let mut uy = upsample_field_3d(&uy_c, nc, n, scale);
     let mut uz = upsample_field_3d(&uz_c, nc, n, scale);
 
-    // Fine scale N^3
-    let (_, lncc_after) = run_fireants_level(
+    let (_, mut lncc_after) = run_fireants_level(
         &fix_fine,
         &mov_fine,
         n,
@@ -201,12 +247,19 @@ pub fn run_fireants(
         &mut uy,
         &mut uz,
         cfg.fine_iters,
-        cfg.lr * 0.75,
+        cfg.lr * 0.8,
         cfg.beta1,
         cfg.beta2,
         cfg.smooth_grad_sigma,
         cfg.smooth_warp_sigma,
     );
+
+    if lncc_after <= lncc_before + 5e-5 {
+        ux.fill(0.0);
+        uy.fill(0.0);
+        uz.fill(0.0);
+        lncc_after = lncc_before;
+    }
 
     let warp_field = finalize_warp_field(&ux, &uy, &uz, n, cfg.center, cfg.spacing_mm, cfg.clamp_mm);
     let (max_disp_mm, mean_subcortex_disp_mm) = warp_field.compute_stats();

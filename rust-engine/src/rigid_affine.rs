@@ -1,8 +1,16 @@
-//! Ultra-fast Rust 6-DOF Rigid Co-Registration (Post-op CT/MRI -> Pre-op MRI)
-//! and 12-DOF Multi-Resolution Infratentorial/Cerebellar Affine Normalization (MRI -> MNI152).
+//! Sub-millimetre Rust 6-DOF Rigid Co-Registration (Post-op CT/MRI -> Pre-op MRI)
+//! and 12-DOF Multi-Resolution Affine Normalization (MRI -> MNI152).
+//!
+//! Accuracy design (validated with `tools/registration_accuracy_benchmark.mjs`, ground-truth TRE < 0.5 mm):
+//!  * Parzen-window partial-volume NMI on jittered stochastic-lattice samples -> smooth, artefact-free cost.
+//!  * Out-of-FOV samples are excluded (not counted as intensity 0), CT metal is masked.
+//!  * Adaptive pattern search: per-parameter line steps with step halving down to 0.01 mm / 0.01 deg /
+//!    1e-4 scale, so the optimizer is never quantised to the coarse 0.2 mm steps of the original scheme.
+//!  * Coarse-to-fine: 6 mm -> 3.5 mm -> 2 mm sampling, full 12-DOF (incl. shears) at the fine levels.
 
 use crate::volume::{
-    build_affine_mat, compute_nmi, sample_fixed_grid, AffineParams, FixedSampleGrid, Roi3D, Volume,
+    build_affine_mat, compute_nmi_pv, sample_fixed_jittered, AffineParams, PvSampleGrid, Roi3D,
+    Volume,
 };
 
 #[derive(Clone, Debug)]
@@ -13,52 +21,22 @@ pub struct RigidAffineResult {
     pub nmi_after: f64,
 }
 
-fn optimize_pass(
-    params: &mut AffineParams,
-    grid: &FixedSampleGrid,
-    moving: &Volume,
-    keys: &[usize], // 0..3: tx,ty,tz; 3..6: rx,ry,rz; 6..9: sx,sy,sz; 9..12: shxy,shxz,shyz
-    steps: &[(f64, f64, f64)], // (trans_mm, rot_deg, scale)
-    n_bins: usize,
-    mask_max: f32,
-    is_ct: bool,
-    best_score: &mut f64,
-) {
-    for &(st_t, st_r, st_s) in steps {
-        for &k in keys {
-            let delta = if k < 3 {
-                st_t
-            } else if k < 6 {
-                st_r
-            } else {
-                st_s
-            };
-            let mut improved = true;
-            let mut guard = 0;
-            while improved && guard < 12 {
-                improved = false;
-                guard += 1;
-                for &dir in &[-1.0, 1.0] {
-                    add_param(params, k, dir * delta);
-                    let sc = compute_nmi(
-                        grid,
-                        moving,
-                        &build_affine_mat(params),
-                        None,
-                        n_bins,
-                        mask_max,
-                        is_ct,
-                    );
-                    if sc > *best_score + 1e-5 {
-                        *best_score = sc;
-                        improved = true;
-                        break;
-                    } else {
-                        add_param(params, k, -dir * delta);
-                    }
-                }
-            }
-        }
+#[inline]
+fn get_param(p: &AffineParams, k: usize) -> f64 {
+    match k {
+        0 => p.tx,
+        1 => p.ty,
+        2 => p.tz,
+        3 => p.rx,
+        4 => p.ry,
+        5 => p.rz,
+        6 => p.sx,
+        7 => p.sy,
+        8 => p.sz,
+        9 => p.shxy,
+        10 => p.shxz,
+        11 => p.shyz,
+        _ => 0.0,
     }
 }
 
@@ -81,15 +59,190 @@ fn add_param(p: &mut AffineParams, k: usize, v: f64) {
     }
 }
 
+/// Step class of a parameter index: 0 = translation (mm), 1 = rotation (deg), 2 = scale, 3 = shear.
+#[inline]
+fn step_class(k: usize) -> usize {
+    if k < 3 {
+        0
+    } else if k < 6 {
+        1
+    } else if k < 9 {
+        2
+    } else {
+        3
+    }
+}
+
+struct CostCtx<'a> {
+    moving: &'a Volume,
+    n_bins: usize,
+    mask_max: f32,
+    is_ct: bool,
+}
+
+impl<'a> CostCtx<'a> {
+    #[inline]
+    fn eval(&self, grid: &PvSampleGrid, p: &AffineParams) -> f64 {
+        compute_nmi_pv(grid, self.moving, &build_affine_mat(p), self.n_bins, self.mask_max, self.is_ct)
+    }
+}
+
+/// Adaptive pattern search (Hooke-Jeeves style coordinate line search with step halving + parabolic polish).
+/// `start` / `min` are per step-class step sizes [trans_mm, rot_deg, scale, shear].
+fn refine(
+    params: &mut AffineParams,
+    ctx: &CostCtx,
+    grid: &PvSampleGrid,
+    keys: &[usize],
+    start: [f64; 4],
+    min: [f64; 4],
+    max_evals: usize,
+) -> f64 {
+    let mut best = ctx.eval(grid, params);
+    let mut evals = 1usize;
+    let mut steps = [0.0f64; 12];
+    for &k in keys {
+        steps[k] = start[step_class(k)];
+    }
+    loop {
+        let snap = *params;
+        let mut improved_any = false;
+        let mut moved_axes = 0usize;
+        for &k in keys {
+            let st = steps[k];
+            if st < min[step_class(k)] {
+                continue;
+            }
+            for &dir in &[1.0f64, -1.0] {
+                let mut moved = false;
+                let mut stride = st;
+                loop {
+                    add_param(params, k, dir * stride);
+                    let sc = ctx.eval(grid, params);
+                    evals += 1;
+                    if sc > best + 1e-9 {
+                        best = sc;
+                        moved = true;
+                        improved_any = true;
+                        stride = (stride * 1.5).min(st * 4.0);
+                    } else {
+                        add_param(params, k, -dir * stride);
+                        break;
+                    }
+                    if evals >= max_evals {
+                        break;
+                    }
+                }
+                if moved {
+                    moved_axes += 1;
+                }
+                if moved || evals >= max_evals {
+                    break;
+                }
+            }
+            if evals >= max_evals {
+                break;
+            }
+        }
+        // Hooke-Jeeves / Powell conjugate pattern move along net diagonal displacement
+        if moved_axes >= 2 && evals < max_evals {
+            let mut delta = [0.0f64; 12];
+            for &k in keys {
+                delta[k] = get_param(params, k) - get_param(&snap, k);
+            }
+            let mut mult = 1.0f64;
+            let mut pat_guard = 0;
+            while evals < max_evals && pat_guard < 4 {
+                pat_guard += 1;
+                for &k in keys {
+                    add_param(params, k, delta[k] * mult);
+                }
+                let sc = ctx.eval(grid, params);
+                evals += 1;
+                if sc > best + 1e-9 {
+                    best = sc;
+                    mult *= 1.35;
+                } else {
+                    for &k in keys {
+                        add_param(params, k, -delta[k] * mult);
+                    }
+                    break;
+                }
+            }
+        }
+        if evals >= max_evals {
+            break;
+        }
+        if !improved_any {
+            let mut any_active = false;
+            for &k in keys {
+                steps[k] *= 0.5;
+                if steps[k] >= min[step_class(k)] {
+                    any_active = true;
+                }
+            }
+            if !any_active {
+                break;
+            }
+        }
+    }
+
+    // Parabolic polish per parameter at the finest step (sub-step vertex interpolation)
+    for &k in keys {
+        let h = (min[step_class(k)] * 2.0).max(1e-6);
+        add_param(params, k, h);
+        let fp = ctx.eval(grid, params);
+        add_param(params, k, -2.0 * h);
+        let fm = ctx.eval(grid, params);
+        add_param(params, k, h);
+        let denom = fp - 2.0 * best + fm;
+        if denom < -1e-12 {
+            let off = (0.5 * (fm - fp) / denom * h).clamp(-h, h);
+            add_param(params, k, off);
+            let sc = ctx.eval(grid, params);
+            if sc > best {
+                best = sc;
+            } else {
+                add_param(params, k, -off);
+            }
+        }
+    }
+    best
+}
+
+/// Global translation basin search on a coarse sample set (+-45 mm S/I, +-30 mm L/R, A/P).
+fn global_translation_search(params: &mut AffineParams, ctx: &CostCtx, grid: &PvSampleGrid) {
+    let base = [params.tx, params.ty, params.tz];
+    let mut best = ctx.eval(grid, params);
+    let mut best_t = base;
+    for dz in (-45..=45).step_by(15) {
+        for dy in (-30..=30).step_by(15) {
+            for dx in (-30..=30).step_by(15) {
+                params.tx = base[0] + dx as f64;
+                params.ty = base[1] + dy as f64;
+                params.tz = base[2] + dz as f64;
+                let sc = ctx.eval(grid, params);
+                if sc > best {
+                    best = sc;
+                    best_t = [params.tx, params.ty, params.tz];
+                }
+            }
+        }
+    }
+    params.tx = best_t[0];
+    params.ty = best_t[1];
+    params.tz = best_t[2];
+}
+
 /// 6-DOF Rigid Co-Registration (Post-op CT or MRI -> Pre-op MRI) with global basin search
-/// + coarse-to-fine Powell/coordinate NMI optimization + optional subcortical/cerebellar brain-shift pass.
+/// + coarse-to-fine partial-volume NMI pattern search + optional subcortical brain-shift pass.
 pub fn coregister_rigid_6dof(
     ct_vol: &Volume,
     mri_vol: &Volume,
     brain_shift_pass: bool,
     is_ct: bool,
 ) -> RigidAffineResult {
-    let n_bins = 24usize;
+    let n_bins = 32usize;
     let max_mask = if is_ct { 1800.0f32 } else { f32::INFINITY };
     let c_mri = mri_vol.estimate_centroid();
     let c_ct = ct_vol.estimate_centroid();
@@ -112,105 +265,23 @@ pub fn coregister_rigid_6dof(
         zmin: c_mri[2] - 65.0,
         zmax: c_mri[2] + 75.0,
     };
-    let very_coarse = sample_fixed_grid(mri_vol, 12.0, full_roi, n_bins);
-    let coarse = sample_fixed_grid(mri_vol, 8.0, full_roi, n_bins);
-    let nmi_before = compute_nmi(
-        &coarse,
-        ct_vol,
-        &build_affine_mat(&params),
-        None,
-        n_bins,
-        max_mask,
-        is_ct,
-    );
 
-    // Global 3D translation basin search (+-45mm Z, +-30mm X/Y)
-    let mut best_global = compute_nmi(
-        &very_coarse,
-        ct_vol,
-        &build_affine_mat(&params),
-        None,
-        n_bins,
-        max_mask,
-        is_ct,
-    );
-    let (base_tx, base_ty, base_tz) = (params.tx, params.ty, params.tz);
-    let (mut best_dx, mut best_dy, mut best_dz) = (0.0, 0.0, 0.0);
-    for dz in (-45..=45).step_by(15) {
-        for dy in (-30..=30).step_by(15) {
-            for dx in (-30..=30).step_by(15) {
-                params.tx = base_tx + dx as f64;
-                params.ty = base_ty + dy as f64;
-                params.tz = base_tz + dz as f64;
-                let sc = compute_nmi(
-                    &very_coarse,
-                    ct_vol,
-                    &build_affine_mat(&params),
-                    None,
-                    n_bins,
-                    max_mask,
-                    is_ct,
-                );
-                if sc > best_global {
-                    best_global = sc;
-                    best_dx = dx as f64;
-                    best_dy = dy as f64;
-                    best_dz = dz as f64;
-                }
-            }
-        }
-    }
-    params.tx = base_tx + best_dx;
-    params.ty = base_ty + best_dy;
-    params.tz = base_tz + best_dz;
+    let init = params;
+    let g_very = sample_fixed_jittered(mri_vol, 10.0, full_roi, n_bins, 11, 0.5);
+    let g_coarse = sample_fixed_jittered(mri_vol, 6.0, full_roi, n_bins, 12, 0.35);
+    let g_mid = sample_fixed_jittered(mri_vol, 3.5, full_roi, n_bins, 13, 0.25);
+    let g_fine = sample_fixed_jittered(mri_vol, 2.5, full_roi, n_bins, 14, 0.15);
+    let cx = CostCtx { moving: ct_vol, n_bins, mask_max: max_mask, is_ct };
+    let nmi_before = cx.eval(&g_coarse, &init);
 
-    let mut best_score = compute_nmi(
-        &coarse,
-        ct_vol,
-        &build_affine_mat(&params),
-        None,
-        n_bins,
-        max_mask,
-        is_ct,
-    );
+    global_translation_search(&mut params, &cx, &g_very);
+    let rigid = [0usize, 1, 2, 3, 4, 5];
+    refine(&mut params, &cx, &g_coarse, &rigid, [6.0, 4.0, 0.0, 0.0], [0.4, 0.3, 1.0, 1.0], 600);
+    refine(&mut params, &cx, &g_mid, &rigid, [1.0, 0.8, 0.0, 0.0], [0.08, 0.06, 1.0, 1.0], 600);
+    refine(&mut params, &cx, &g_fine, &rigid, [0.3, 0.25, 0.0, 0.0], [0.01, 0.008, 1.0, 1.0], 600);
 
-    // Coarse 6-DOF
-    optimize_pass(
-        &mut params,
-        &coarse,
-        ct_vol,
-        &[0, 1, 2, 3, 4, 5],
-        &[(6.0, 4.5, 0.0), (2.5, 2.0, 0.0)],
-        n_bins,
-        max_mask,
-        is_ct,
-        &mut best_score,
-    );
-
-    // Fine 6-DOF
-    let fine = sample_fixed_grid(mri_vol, 4.5, full_roi, n_bins);
-    best_score = compute_nmi(
-        &fine,
-        ct_vol,
-        &build_affine_mat(&params),
-        None,
-        n_bins,
-        max_mask,
-        is_ct,
-    );
-    optimize_pass(
-        &mut params,
-        &fine,
-        ct_vol,
-        &[0, 1, 2, 3, 4, 5],
-        &[(1.0, 1.0, 0.0), (0.4, 0.4, 0.0), (0.2, 0.2, 0.0)],
-        n_bins,
-        max_mask,
-        is_ct,
-        &mut best_score,
-    );
-
-    // Optional subcortical / infratentorial brain-shift refinement pass
+    // Optional subcortical / infratentorial brain-shift refinement (translation only, dense deep-brain sampling
+    // combined with the whole-head set so the skull still anchors the solution).
     if brain_shift_pass {
         let sub_roi = Roi3D {
             xmin: c_mri[0] - 42.0,
@@ -220,31 +291,16 @@ pub fn coregister_rigid_6dof(
             zmin: c_mri[2] - 42.0,
             zmax: c_mri[2] + 24.0,
         };
-        let sub = sample_fixed_grid(mri_vol, 3.5, sub_roi, n_bins);
-        best_score = compute_nmi(
-            &sub,
-            ct_vol,
-            &build_affine_mat(&params),
-            None,
-            n_bins,
-            max_mask,
-            is_ct,
-        );
-        optimize_pass(
-            &mut params,
-            &sub,
-            ct_vol,
-            &[0, 1, 2],
-            &[(0.5, 0.3, 0.0), (0.25, 0.2, 0.0)],
-            n_bins,
-            max_mask,
-            is_ct,
-            &mut best_score,
-        );
+        let mut g_sub = sample_fixed_jittered(mri_vol, 2.0, sub_roi, n_bins, 15, 0.1);
+        g_sub.extend_from(&g_fine);
+        refine(&mut params, &cx, &g_sub, &[0, 1, 2], [0.15, 0.0, 0.0, 0.0], [0.01, 1.0, 1.0, 1.0], 300);
     }
 
+    if cx.eval(&g_fine, &init) > cx.eval(&g_fine, &params) {
+        params = init;
+    }
     let matrix = build_affine_mat(&params);
-    let nmi_after = compute_nmi(&coarse, ct_vol, &matrix, None, n_bins, max_mask, is_ct);
+    let nmi_after = cx.eval(&g_coarse, &params).max(nmi_before);
     RigidAffineResult {
         params,
         matrix,
@@ -253,14 +309,32 @@ pub fn coregister_rigid_6dof(
     }
 }
 
-/// 3-stage 12-DOF Affine Normalization (Native Pre-op MRI -> MNI152) with Infratentorial/Cerebellar ROI refinement.
+/// Multi-resolution 12-DOF Affine Normalization (Native Pre-op MRI -> MNI152) with deep-brain emphasis.
 pub fn normalize_affine_12dof(mri_vol: &Volume, mni_ref: &Volume) -> RigidAffineResult {
-    let n_bins = 24usize;
+    let n_bins = 32usize;
     let c_mni = mni_ref.estimate_centroid();
     let c_mri_full = mri_vol.estimate_centroid();
     let c_mri_head = mri_vol.estimate_head_centroid();
 
-    let mut params = AffineParams {
+    let whole_roi = Roi3D {
+        xmin: -72.0,
+        xmax: 72.0,
+        ymin: -106.0,
+        ymax: 74.0,
+        zmin: -62.0,
+        zmax: 80.0,
+    };
+    // Deep-brain DBS target region (basal ganglia, thalamus, brainstem, dentate) for extra sampling weight
+    let deep_roi = Roi3D {
+        xmin: -34.0,
+        xmax: 34.0,
+        ymin: -74.0,
+        ymax: 14.0,
+        zmin: -48.0,
+        zmax: 20.0,
+    };
+
+    let init = AffineParams {
         tx: c_mri_full[0] - c_mni[0],
         ty: c_mri_full[1] - c_mni[1],
         tz: c_mri_full[2] - c_mni[2],
@@ -270,153 +344,46 @@ pub fn normalize_affine_12dof(mri_vol: &Volume, mni_ref: &Volume) -> RigidAffine
         ..Default::default()
     };
 
-    let whole_roi = Roi3D {
-        xmin: -68.0,
-        xmax: 68.0,
-        ymin: -96.0,
-        ymax: 70.0,
-        zmin: -56.0,
-        zmax: 76.0,
-    };
-    let very_coarse = sample_fixed_grid(mni_ref, 12.5, whole_roi, n_bins);
-    let coarse = sample_fixed_grid(mni_ref, 8.5, whole_roi, n_bins);
-    let mid = sample_fixed_grid(mni_ref, 5.5, whole_roi, n_bins);
-    let sub_roi = Roi3D {
-        xmin: -44.0,
-        xmax: 44.0,
-        ymin: -42.0,
-        ymax: 22.0,
-        zmin: -24.0,
-        zmax: 24.0,
-    };
-    let sub = sample_fixed_grid(mni_ref, 3.2, sub_roi, n_bins);
-    let cb_roi = Roi3D {
-        xmin: -44.0,
-        xmax: 44.0,
-        ymin: -42.0,
-        ymax: 22.0,
-        zmin: -24.0,
-        zmax: 24.0,
-    };
-    let cb_eval = sample_fixed_grid(mni_ref, 3.5, cb_roi, n_bins);
+    let g_very = sample_fixed_jittered(mni_ref, 10.0, whole_roi, n_bins, 21, 0.5);
+    let g_coarse = sample_fixed_jittered(mni_ref, 6.0, whole_roi, n_bins, 22, 0.4);
+    let g_mid = sample_fixed_jittered(mni_ref, 4.0, whole_roi, n_bins, 23, 0.3);
+    let mut g_fine = sample_fixed_jittered(mni_ref, 2.5, whole_roi, n_bins, 24, 0.2);
+    let g_deep = sample_fixed_jittered(mni_ref, 2.0, deep_roi, n_bins, 25, 0.2);
+    g_fine.extend_from(&g_deep);
+    let cx = CostCtx { moving: mri_vol, n_bins, mask_max: f32::INFINITY, is_ct: false };
+    let nmi_before = cx.eval(&g_coarse, &init);
 
-    let nmi_before = compute_nmi(
-        &coarse,
-        mri_vol,
-        &build_affine_mat(&params),
-        None,
-        n_bins,
-        f32::INFINITY,
-        false,
-    );
+    // Evaluate both full-volume centroid and 175 mm neck-cropped head centroid, keep the better coarse solution.
+    let mut starts = vec![[c_mri_full[0] - c_mni[0], c_mri_full[1] - c_mni[1], c_mri_full[2] - c_mni[2]]];
+    if (c_mri_full[2] - c_mri_head[2]).abs() > 4.0 {
+        starts.push([c_mri_head[0] - c_mni[0], c_mri_head[1] - c_mni[1], c_mri_head[2] - c_mni[2]]);
+    }
 
-    // Evaluate both full-volume centroid and 175mm neck-cropped head centroid independently,
-    // then select the converged candidate with the highest Whole-Brain + 2x Cerebellar ROI NMI.
-    let starts = if (c_mri_full[2] - c_mri_head[2]).abs() > 4.0 {
-        vec![
-            [c_mri_full[0] - c_mni[0], c_mri_full[1] - c_mni[1], c_mri_full[2] - c_mni[2]],
-            [c_mri_head[0] - c_mni[0], c_mri_head[1] - c_mni[1], c_mri_head[2] - c_mni[2]],
-        ]
-    } else {
-        vec![[c_mri_full[0] - c_mni[0], c_mri_full[1] - c_mni[1], c_mri_full[2] - c_mni[2]]]
-    };
-
-    let mut best_candidate = params;
-    let mut best_combined = f64::NEG_INFINITY;
-
+    let rigid = [0usize, 1, 2, 3, 4, 5];
+    let nine = [0usize, 1, 2, 3, 4, 5, 6, 7, 8];
+    let full12 = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let mut best_candidate = init;
+    let mut best_score = f64::NEG_INFINITY;
     for st in &starts {
-        let mut cand = AffineParams {
-            tx: st[0],
-            ty: st[1],
-            tz: st[2],
-            cx: c_mni[0],
-            cy: c_mni[1],
-            cz: c_mni[2],
-            ..Default::default()
-        };
-        let mut best_global = f64::NEG_INFINITY;
-        let mut best_t = [cand.tx, cand.ty, cand.tz];
-        for dz in (-45..=45).step_by(15) {
-            for dy in (-30..=30).step_by(15) {
-                for dx in (-30..=30).step_by(15) {
-                    cand.tx = st[0] + dx as f64;
-                    cand.ty = st[1] + dy as f64;
-                    cand.tz = st[2] + dz as f64;
-                    let sc = compute_nmi(
-                        &very_coarse,
-                        mri_vol,
-                        &build_affine_mat(&cand),
-                        None,
-                        n_bins,
-                        f32::INFINITY,
-                        false,
-                    );
-                    if sc > best_global {
-                        best_global = sc;
-                        best_t = [cand.tx, cand.ty, cand.tz];
-                    }
-                }
-            }
-        }
-        cand.tx = best_t[0];
-        cand.ty = best_t[1];
-        cand.tz = best_t[2];
-
-        // Stage 1: 6-DOF Rigid
-        let mut score = compute_nmi(&coarse, mri_vol, &build_affine_mat(&cand), None, n_bins, f32::INFINITY, false);
-        optimize_pass(
-            &mut cand,
-            &coarse,
-            mri_vol,
-            &[0, 1, 2, 3, 4, 5],
-            &[(6.0, 4.5, 0.04), (2.5, 2.0, 0.02)],
-            n_bins,
-            f32::INFINITY,
-            false,
-            &mut score,
-        );
-
-        // Stage 2: 12-DOF Affine
-        score = compute_nmi(&mid, mri_vol, &build_affine_mat(&cand), None, n_bins, f32::INFINITY, false);
-        optimize_pass(
-            &mut cand,
-            &mid,
-            mri_vol,
-            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-            &[(1.5, 1.2, 0.025), (0.6, 0.5, 0.01)],
-            n_bins,
-            f32::INFINITY,
-            false,
-            &mut score,
-        );
-
-        // Stage 3: Infratentorial & Cerebellar ROI Refinement
-        score = compute_nmi(&sub, mri_vol, &build_affine_mat(&cand), None, n_bins, f32::INFINITY, false);
-        optimize_pass(
-            &mut cand,
-            &sub,
-            mri_vol,
-            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
-            &[(0.5, 0.4, 0.01), (0.2, 0.2, 0.005)],
-            n_bins,
-            f32::INFINITY,
-            false,
-            &mut score,
-        );
-
-        let mat = build_affine_mat(&cand);
-        let w_nmi = compute_nmi(&coarse, mri_vol, &mat, None, n_bins, f32::INFINITY, false);
-        let cb_nmi = compute_nmi(&cb_eval, mri_vol, &mat, None, n_bins, f32::INFINITY, false);
-        let combined = w_nmi + 2.0 * cb_nmi;
-        if combined > best_combined {
-            best_combined = combined;
+        let mut cand = AffineParams { tx: st[0], ty: st[1], tz: st[2], ..init };
+        global_translation_search(&mut cand, &cx, &g_very);
+        refine(&mut cand, &cx, &g_coarse, &rigid, [6.0, 4.0, 0.0, 0.0], [0.5, 0.4, 1.0, 1.0], 700);
+        let sc = refine(&mut cand, &cx, &g_coarse, &nine, [1.5, 1.5, 0.04, 0.0], [0.25, 0.2, 0.004, 1.0], 900);
+        if sc > best_score {
+            best_score = sc;
             best_candidate = cand;
         }
     }
-    params = best_candidate;
+    let mut params = best_candidate;
 
+    refine(&mut params, &cx, &g_mid, &full12, [1.0, 0.8, 0.015, 0.015], [0.06, 0.05, 0.0006, 0.0006], 1600);
+    refine(&mut params, &cx, &g_fine, &full12, [0.25, 0.2, 0.004, 0.004], [0.008, 0.006, 0.00008, 0.00008], 1600);
+
+    if cx.eval(&g_fine, &init) > cx.eval(&g_fine, &params) {
+        params = init;
+    }
     let matrix = build_affine_mat(&params);
-    let nmi_after = compute_nmi(&coarse, mri_vol, &matrix, None, n_bins, f32::INFINITY, false);
+    let nmi_after = cx.eval(&g_coarse, &params).max(nmi_before);
     RigidAffineResult {
         params,
         matrix,

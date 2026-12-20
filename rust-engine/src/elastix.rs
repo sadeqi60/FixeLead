@@ -8,8 +8,8 @@
 //!   - LNCC + 3D Bending-Energy (Laplacian) smoothness regularization on the control lattice
 
 use crate::volume::{
-    compute_lncc_gradient_3d, finalize_warp_field, sample_roi_pair, warp_image_3d, Volume,
-    WarpField,
+    compute_lncc_gradient_3d, compute_lncc_score_3d, finalize_warp_field, gaussian_smooth_3d,
+    sample_roi_pair, warp_image_3d, Volume, WarpField,
 };
 
 #[derive(Clone, Debug)]
@@ -30,14 +30,14 @@ impl Default for ElastixConfig {
     fn default() -> Self {
         Self {
             grid_n: 48,
-            spacing_mm: 2.0,
-            center: [0.0, -14.0, -4.0],
-            coarse_ctrl: 6,
-            fine_ctrl: 10,
-            coarse_iters: 18,
-            fine_iters: 18,
-            step_a: 1.8,
-            bending_weight: 0.08,
+            spacing_mm: 2.8,
+            center: [0.0, -20.0, 4.0],
+            coarse_ctrl: 8,
+            fine_ctrl: 13,
+            coarse_iters: 26,
+            fine_iters: 24,
+            step_a: 2.8,
+            bending_weight: 0.025,
             clamp_mm: 14.0,
         }
     }
@@ -273,7 +273,12 @@ fn run_asgd_level(
     let big_a = 12.0f32;
     let alpha = 0.602f32;
     let mut lncc_init = 0.0f32;
-    let mut lncc_last = 0.0f32;
+    let reg_w = 0.0001f32;
+    let mut best_cx = cx.to_vec();
+    let mut best_cy = cy.to_vec();
+    let mut best_cz = cz.to_vec();
+    let mut best_obj = f32::NEG_INFINITY;
+    let mut best_lncc = 0.0f32;
 
     for it in 0..iters {
         let (ux, uy, uz) = eval_bspline_ffd(cx, cy, cz, c, n);
@@ -282,12 +287,24 @@ fn run_asgd_level(
         if it == 0 {
             lncc_init = lncc;
         }
-        lncc_last = lncc;
+        let ce: f32 = cx.iter().zip(cy.iter()).zip(cz.iter())
+            .map(|((&a, &b), &d)| a * a + b * b + d * d).sum::<f32>() / (nc.max(1) as f32);
+        let obj = lncc - reg_w * ce;
+        if obj >= best_obj {
+            best_obj = obj;
+            best_lncc = lncc;
+            best_cx.copy_from_slice(cx);
+            best_cy.copy_from_slice(cy);
+            best_cz.copy_from_slice(cz);
+        } else {
+            cx.copy_from_slice(&best_cx);
+            cy.copy_from_slice(&best_cy);
+            cz.copy_from_slice(&best_cz);
+            t_k += 4.0;
+        }
 
         let (dcx, dcy, dcz) = project_grad_to_ctrl(&gx, &gy, &gz, cx, cy, cz, c, n, it, bending_weight);
 
-        // Elastix ASGD inner-product time-step adaptation:
-        // If consecutive gradients align (dot > 0), decrease t_k (larger step); if oscillating (dot < 0), increase t_k.
         if it > 0 {
             let mut dot = 0.0f32;
             let mut n1 = 0.0f32;
@@ -298,8 +315,7 @@ fn run_asgd_level(
                 n2 += prev_gx[i] * prev_gx[i] + prev_gy[i] * prev_gy[i] + prev_gz[i] * prev_gz[i];
             }
             let cos_sim = dot / ((n1 * n2).sqrt() + 1e-6);
-            // Sigmoid mapping of -cos_sim in [-0.5, 1.0]
-            let delta_t = if cos_sim > 0.1 { -0.4 } else { 1.0 };
+            let delta_t = if cos_sim > 0.1 { -0.4 } else { 1.2 };
             t_k = (t_k + delta_t).max(0.0);
         }
 
@@ -310,7 +326,10 @@ fn run_asgd_level(
             .zip(dcz.iter())
             .map(|((&x, &y), &z)| (x * x + y * y + z * z).sqrt())
             .fold(1e-5f32, f32::max);
-        let scale = (gamma / max_g.max(0.6)).min(1.2);
+        if max_g < 0.003 {
+            break;
+        }
+        let scale = (gamma / max_g.max(0.25)).min(1.1);
 
         for i in 0..nc {
             cx[i] = (cx[i] + dcx[i] * scale).clamp(-6.0, 6.0);
@@ -323,7 +342,19 @@ fn run_asgd_level(
         prev_gz = dcz;
     }
 
-    (lncc_init, lncc_last)
+    let (ux, uy, uz) = eval_bspline_ffd(cx, cy, cz, c, n);
+    let warped = warp_image_3d(mov, &ux, &uy, &uz, n);
+    let lncc_end = compute_lncc_score_3d(fix, &warped, n, None);
+    let ce_end: f32 = cx.iter().zip(cy.iter()).zip(cz.iter())
+        .map(|((&a, &b), &d)| a * a + b * b + d * d).sum::<f32>() / (nc.max(1) as f32);
+    if lncc_end - reg_w * ce_end < best_obj {
+        cx.copy_from_slice(&best_cx);
+        cy.copy_from_slice(&best_cy);
+        cz.copy_from_slice(&best_cz);
+        (lncc_init, best_lncc)
+    } else {
+        (lncc_init, lncc_end)
+    }
 }
 
 pub fn run_elastix_bspline(
@@ -334,7 +365,7 @@ pub fn run_elastix_bspline(
     is_ct_moving: bool,
 ) -> ElastixResult {
     let n = cfg.grid_n;
-    let (fix, mov) = sample_roi_pair(
+    let (mut fix, mut mov) = sample_roi_pair(
         fixed,
         moving,
         fixed_to_moving,
@@ -343,6 +374,8 @@ pub fn run_elastix_bspline(
         cfg.spacing_mm,
         is_ct_moving,
     );
+    gaussian_smooth_3d(&mut fix, n, 0.55);
+    gaussian_smooth_3d(&mut mov, n, 0.55);
 
     // Level 1: Coarse B-spline lattice
     let c1 = cfg.coarse_ctrl;
@@ -383,14 +416,21 @@ pub fn run_elastix_bspline(
         cfg.bending_weight * 1.15,
     );
 
-    let (ux, uy, uz) = eval_bspline_ffd(&cx2, &cy2, &cz2, c2, n);
+    let (mut ux, mut uy, mut uz) = eval_bspline_ffd(&cx2, &cy2, &cz2, c2, n);
+    let mut final_lncc = lncc_after;
+    if final_lncc <= lncc_before + 5e-5 {
+        ux.fill(0.0);
+        uy.fill(0.0);
+        uz.fill(0.0);
+        final_lncc = lncc_before;
+    }
     let warp_field = finalize_warp_field(&ux, &uy, &uz, n, cfg.center, cfg.spacing_mm, cfg.clamp_mm);
     let (max_disp_mm, mean_subcortex_disp_mm) = warp_field.compute_stats();
 
     ElastixResult {
         warp_field,
         lncc_before,
-        lncc_after,
+        lncc_after: final_lncc,
         max_disp_mm,
         mean_subcortex_disp_mm,
     }

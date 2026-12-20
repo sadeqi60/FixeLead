@@ -297,6 +297,56 @@ impl Volume {
         }
     }
 
+    /// Trilinear sample directly in continuous voxel coordinates; returns `None` outside `[0, shape - 1]`.
+    #[inline(always)]
+    pub fn sample_voxel_checked(&self, fx: f64, fy: f64, fz: f64) -> Option<f32> {
+        let [nx, ny, nz] = self.shape;
+        if fx < 0.0 || fy < 0.0 || fz < 0.0 || fx > (nx - 1) as f64 || fy > (ny - 1) as f64 || fz > (nz - 1) as f64 {
+            return None;
+        }
+        let x0 = (fx as usize).min(nx.saturating_sub(2));
+        let y0 = (fy as usize).min(ny.saturating_sub(2));
+        let z0 = (fz as usize).min(nz.saturating_sub(2));
+        let tx = (fx - x0 as f64) as f32;
+        let ty = (fy - y0 as f64) as f32;
+        let tz = (fz - z0 as f64) as f32;
+        let d = &self.data;
+        Some(match self.order {
+            MemoryOrder::F => {
+                let nxy = nx * ny;
+                let i000 = x0 + nx * y0 + nxy * z0;
+                let c00 = d[i000] * (1.0 - tx) + d[i000 + 1] * tx;
+                let c10 = d[i000 + nx] * (1.0 - tx) + d[i000 + nx + 1] * tx;
+                let c01 = d[i000 + nxy] * (1.0 - tx) + d[i000 + nxy + 1] * tx;
+                let c11 = d[i000 + nx + nxy] * (1.0 - tx) + d[i000 + nx + nxy + 1] * tx;
+                let c0 = c00 * (1.0 - ty) + c10 * ty;
+                let c1 = c01 * (1.0 - ty) + c11 * ty;
+                c0 * (1.0 - tz) + c1 * tz
+            }
+            MemoryOrder::C => {
+                let nyz = ny * nz;
+                let i000 = x0 * nyz + y0 * nz + z0;
+                let c00 = d[i000] * (1.0 - tz) + d[i000 + 1] * tz;
+                let c10 = d[i000 + nz] * (1.0 - tz) + d[i000 + nz + 1] * tz;
+                let c01 = d[i000 + nyz] * (1.0 - tz) + d[i000 + nyz + 1] * tz;
+                let c11 = d[i000 + nyz + nz] * (1.0 - tz) + d[i000 + nyz + nz + 1] * tz;
+                let c0 = c00 * (1.0 - ty) + c10 * ty;
+                let c1 = c01 * (1.0 - ty) + c11 * ty;
+                c0 * (1.0 - tx) + c1 * tx
+            }
+        })
+    }
+
+    /// Trilinear sample that reports out-of-FOV positions as `None` (instead of 0).
+    #[inline(always)]
+    pub fn sample_world_checked(&self, wx: f64, wy: f64, wz: f64) -> Option<f32> {
+        let m = &self.inv_affine;
+        let fx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
+        let fy = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
+        let fz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
+        self.sample_voxel_checked(fx, fy, fz)
+    }
+
     pub fn estimate_centroid(&self) -> [f64; 3] {
         self.estimate_centroid_impl(false)
     }
@@ -565,18 +615,20 @@ pub fn downsample_3d_half(src: &[f32], n: usize) -> (Vec<f32>, usize) {
     (dst, m)
 }
 
-/// Upsample a displacement field from M^3 -> N^3 (scaling displacements by scale_factor).
+/// Upsample a displacement field from M^3 -> N^3 with exact cell-center alignment
+/// (coarse voxel `c` of `2x2x2` box-downsampled grid sits at fine coordinate `2*c + 0.5`).
 pub fn upsample_field_3d(src: &[f32], m: usize, n: usize, scale_factor: f32) -> Vec<f32> {
     let mut dst = vec![0.0f32; n * n * n];
     let nn = n * n;
-    let ratio = (m as f32 - 1.0) / (n as f32 - 1.0).max(1.0);
+    let ratio = (m as f32) / (n as f32).max(1.0);
+    let max_c = (m as f32 - 1.0).max(0.0);
     for x in 0..n {
-        let fx = x as f32 * ratio;
+        let fx = ((x as f32 + 0.5) * ratio - 0.5).clamp(0.0, max_c);
         for y in 0..n {
-            let fy = y as f32 * ratio;
+            let fy = ((y as f32 + 0.5) * ratio - 0.5).clamp(0.0, max_c);
             let base = x * nn + y * n;
             for z in 0..n {
-                let fz = z as f32 * ratio;
+                let fz = ((z as f32 + 0.5) * ratio - 0.5).clamp(0.0, max_c);
                 dst[base + z] = trilinear_grid_3d(src, m, fx, fy, fz) * scale_factor;
             }
         }
@@ -746,8 +798,113 @@ pub fn sample_roi_pair(
     (fix_arr, mov_arr)
 }
 
-/// Compute Local Normalized Cross-Correlation (LNCC) gradient on an N^3 grid.
-/// Returns (mean_lncc, gx, gy, gz) where gradient points to increase LNCC(fixed, moving).
+/// Fast f64 separable 3D box blur of radius `r` (prevents f32 catastrophic cancellation in LNCC moments).
+pub fn box_blur_3d_f64(data: &mut [f64], n: usize, r: usize) {
+    let nn = n * n;
+    let mut tmp = vec![0.0f64; n * nn];
+    let inv_k = 1.0f64 / (2 * r + 1) as f64;
+
+    for x in 0..n {
+        for y in 0..n {
+            let base = x * nn + y * n;
+            for z in 0..n {
+                let mut s = 0.0f64;
+                for d in -(r as isize)..=(r as isize) {
+                    let zz = (z as isize + d).clamp(0, (n - 1) as isize) as usize;
+                    s += data[base + zz];
+                }
+                tmp[base + z] = s * inv_k;
+            }
+        }
+    }
+    for x in 0..n {
+        let xbase = x * nn;
+        for y in 0..n {
+            for z in 0..n {
+                let mut s = 0.0f64;
+                for d in -(r as isize)..=(r as isize) {
+                    let yy = (y as isize + d).clamp(0, (n - 1) as isize) as usize;
+                    s += tmp[xbase + yy * n + z];
+                }
+                data[xbase + y * n + z] = s * inv_k;
+            }
+        }
+    }
+    for x in 0..n {
+        for y in 0..n {
+            let yz = y * n;
+            for z in 0..n {
+                let mut s = 0.0f64;
+                for d in -(r as isize)..=(r as isize) {
+                    let xx = (x as isize + d).clamp(0, (n - 1) as isize) as usize;
+                    s += data[xx * nn + yz + z];
+                }
+                tmp[x * nn + yz + z] = s * inv_k;
+            }
+        }
+    }
+    data.copy_from_slice(&tmp);
+}
+
+/// Evaluate mean Local Normalized Cross-Correlation (LNCC^2) without allocating gradient buffers.
+pub fn compute_lncc_score_3d(
+    fixed: &[f32],
+    moving: &[f32],
+    n: usize,
+    mask: Option<&[f32]>,
+) -> f32 {
+    let nn = n * n;
+    let mut f_mean: Vec<f64> = fixed.iter().map(|&v| v as f64).collect();
+    let mut m_mean: Vec<f64> = moving.iter().map(|&v| v as f64).collect();
+    let mut ff_mean: Vec<f64> = fixed.iter().map(|&v| (v as f64) * (v as f64)).collect();
+    let mut mm_mean: Vec<f64> = moving.iter().map(|&v| (v as f64) * (v as f64)).collect();
+    let mut fm_mean: Vec<f64> = fixed.iter().zip(moving.iter()).map(|(&a, &b)| (a as f64) * (b as f64)).collect();
+
+    box_blur_3d_f64(&mut f_mean, n, 2);
+    box_blur_3d_f64(&mut m_mean, n, 2);
+    box_blur_3d_f64(&mut ff_mean, n, 2);
+    box_blur_3d_f64(&mut mm_mean, n, 2);
+    box_blur_3d_f64(&mut fm_mean, n, 2);
+
+    let mut lncc_sum = 0.0f64;
+    let mut w_sum = 0.0f64;
+    let min_var = 6e-4f64;
+
+    for x in 1..(n - 1) {
+        for y in 1..(n - 1) {
+            let base = x * nn + y * n;
+            for z in 1..(n - 1) {
+                let idx = base + z;
+                let w_mask = mask.map_or(1.0f64, |mk| mk[idx] as f64);
+                if w_mask < 1e-3 {
+                    continue;
+                }
+                let fm = f_mean[idx];
+                let mm = m_mean[idx];
+                let vf = ff_mean[idx] - fm * fm;
+                let vm = mm_mean[idx] - mm * mm;
+                if vf < min_var || vm < min_var {
+                    continue;
+                }
+                let cov = fm_mean[idx] - fm * mm;
+                let cc = (cov / (vf * vm).sqrt()).clamp(-1.0, 1.0);
+                lncc_sum += (cc * cc) * w_mask;
+                w_sum += w_mask;
+            }
+        }
+    }
+    if w_sum > 0.0 {
+        (lncc_sum / w_sum) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Compute Locally Z-Scored Symmetric Gauss-Newton (ESM LNCC-Demons) forces on an N^3 grid.
+/// Because local z-scoring `(I - fm)/sqrt(vf + s0^2)` normalizes local mean and contrast,
+/// `0.5 * ||z_fix - z_mov||^2 == 1 - LNCC`, and the Symmetric ESM Gauss-Newton step
+/// `(z_fix - z_mov) * 0.5*(grad(z_fix) + grad(z_mov)) / (||grad||^2 + lambda_lm)` is directly in
+/// calibrated voxel displacement units with 2nd-order convergence and wide capture range!
 pub fn compute_lncc_gradient_3d(
     fixed: &[f32],
     moving: &[f32],
@@ -757,65 +914,78 @@ pub fn compute_lncc_gradient_3d(
     let nv = n * n * n;
     let nn = n * n;
 
-    // Fast separable box-filtered local moments (radius = 2 -> 5x5x5 window)
-    let mut f_mean = fixed.to_vec();
-    let mut m_mean = moving.to_vec();
-    let mut ff_mean: Vec<f32> = fixed.iter().map(|&v| v * v).collect();
-    let mut mm_mean: Vec<f32> = moving.iter().map(|&v| v * v).collect();
-    let mut fm_mean: Vec<f32> = fixed.iter().zip(moving.iter()).map(|(&a, &b)| a * b).collect();
+    // Exact f64 separable box-filtered local moments (radius = 2 -> 5x5x5 window)
+    let mut f_mean: Vec<f64> = fixed.iter().map(|&v| v as f64).collect();
+    let mut m_mean: Vec<f64> = moving.iter().map(|&v| v as f64).collect();
+    let mut ff_mean: Vec<f64> = fixed.iter().map(|&v| (v as f64) * (v as f64)).collect();
+    let mut mm_mean: Vec<f64> = moving.iter().map(|&v| (v as f64) * (v as f64)).collect();
+    let mut fm_mean: Vec<f64> = fixed.iter().zip(moving.iter()).map(|(&a, &b)| (a as f64) * (b as f64)).collect();
 
-    box_blur_3d(&mut f_mean, n, 2);
-    box_blur_3d(&mut m_mean, n, 2);
-    box_blur_3d(&mut ff_mean, n, 2);
-    box_blur_3d(&mut mm_mean, n, 2);
-    box_blur_3d(&mut fm_mean, n, 2);
+    box_blur_3d_f64(&mut f_mean, n, 2);
+    box_blur_3d_f64(&mut m_mean, n, 2);
+    box_blur_3d_f64(&mut ff_mean, n, 2);
+    box_blur_3d_f64(&mut mm_mean, n, 2);
+    box_blur_3d_f64(&mut fm_mean, n, 2);
+
+    // Precompute locally z-scored images z_fix and z_mov
+    let var_reg = 1.2e-3f64;
+    let mut z_fix = vec![0.0f32; nv];
+    let mut z_mov = vec![0.0f32; nv];
+    for i in 0..nv {
+        let vf = (ff_mean[i] - f_mean[i] * f_mean[i]).max(0.0);
+        let vm = (mm_mean[i] - m_mean[i] * m_mean[i]).max(0.0);
+        z_fix[i] = ((fixed[i] as f64 - f_mean[i]) / (vf + var_reg).sqrt()) as f32;
+        z_mov[i] = ((moving[i] as f64 - m_mean[i]) / (vm + var_reg).sqrt()) as f32;
+    }
 
     let mut gx = vec![0.0f32; nv];
     let mut gy = vec![0.0f32; nv];
     let mut gz = vec![0.0f32; nv];
     let mut lncc_sum = 0.0f64;
-    let mut lncc_cnt = 0usize;
-    let eps = 1e-4f32;
+    let mut w_sum = 0.0f64;
+    let min_var = 5e-4f64;
+    let snr_floor = 2.5e-6f64;
+    let lambda_lm = 0.40f32;
 
     for x in 1..(n - 1) {
         for y in 1..(n - 1) {
             let base = x * nn + y * n;
             for z in 1..(n - 1) {
                 let idx = base + z;
-                let w_mask = mask.map_or(1.0, |mk| mk[idx]);
+                let w_mask = mask.map_or(1.0f64, |mk| mk[idx] as f64);
                 if w_mask < 1e-3 {
                     continue;
                 }
-                let fm = f_mean[idx];
-                let mm = m_mean[idx];
-                let vf = (ff_mean[idx] - fm * fm).max(eps);
-                let vm = (mm_mean[idx] - mm * mm).max(eps);
-                let cov = fm_mean[idx] - fm * mm;
-                let denom = (vf * vm).sqrt();
-                let cc = (cov / denom).clamp(-1.0, 1.0);
-                lncc_sum += (cc * cc) as f64 * w_mask as f64;
-                lncc_cnt += 1;
+                let vf = ff_mean[idx] - f_mean[idx] * f_mean[idx];
+                let vm = mm_mean[idx] - m_mean[idx] * m_mean[idx];
+                if vf < min_var || vm < min_var {
+                    continue;
+                }
+                let cov = fm_mean[idx] - f_mean[idx] * m_mean[idx];
+                let vf_vm = vf * vm;
+                let cc = (cov / vf_vm.sqrt()).clamp(-1.0, 1.0);
+                lncc_sum += (cc * cc) * w_mask;
+                w_sum += w_mask;
 
-                // Derivative of LNCC^2 w.r.t. moving intensity J(x):
-                // d(cc^2)/dJ ~ (2 * cov / (vf * vm)) * ((I - fm) - (cov / vm) * (J - mm))
-                let df = fixed[idx] - fm;
-                let dm = moving[idx] - mm;
-                let d_l_dj = (2.0 * cov / (vf * vm)) * (df - (cov / vm) * dm) * w_mask;
+                let w_snr = (vf_vm / (vf_vm + snr_floor)) as f32 * (w_mask as f32);
+                let diff = z_fix[idx] - z_mov[idx];
 
-                // Spatial gradient of moving image (central difference)
-                let dmx = 0.5 * (moving[idx + nn] - moving[idx - nn]);
-                let dmy = 0.5 * (moving[idx + n] - moving[idx - n]);
-                let dmz = 0.5 * (moving[idx + 1] - moving[idx - 1]);
+                // Symmetric ESM spatial gradient of locally z-scored images: 0.5 * (grad(z_fix) + grad(z_mov))
+                let sx = 0.25 * ((z_fix[idx + nn] - z_fix[idx - nn]) + (z_mov[idx + nn] - z_mov[idx - nn]));
+                let sy = 0.25 * ((z_fix[idx + n] - z_fix[idx - n]) + (z_mov[idx + n] - z_mov[idx - n]));
+                let sz = 0.25 * ((z_fix[idx + 1] - z_fix[idx - 1]) + (z_mov[idx + 1] - z_mov[idx - 1]));
+                let g2 = sx * sx + sy * sy + sz * sz;
+                let factor = w_snr * diff / (g2 + lambda_lm);
 
-                gx[idx] = (d_l_dj * dmx).clamp(-2.5, 2.5);
-                gy[idx] = (d_l_dj * dmy).clamp(-2.5, 2.5);
-                gz[idx] = (d_l_dj * dmz).clamp(-2.5, 2.5);
+                gx[idx] = (factor * sx).clamp(-1.5, 1.5);
+                gy[idx] = (factor * sy).clamp(-1.5, 1.5);
+                gz[idx] = (factor * sz).clamp(-1.5, 1.5);
             }
         }
     }
 
-    let mean_lncc = if lncc_cnt > 0 {
-        (lncc_sum / lncc_cnt as f64) as f32
+    let mean_lncc = if w_sum > 0.0 {
+        (lncc_sum / w_sum) as f32
     } else {
         0.0
     };
@@ -951,6 +1121,211 @@ pub fn sample_fixed_grid(vol: &Volume, step_mm: f64, roi: Roi3D, n_bins: usize) 
         x += step_mm;
     }
     FixedSampleGrid { pts, bins }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sub-millimetre precision similarity: jittered stochastic-lattice sampling + Parzen (linear B-spline)
+// partial-volume joint histogram. Unlike the hard-binned lattice NMI above, this cost is continuous in
+// the transform parameters and free of grid-aligned interpolation artefacts, which is what lets the
+// optimizer converge to < 0.1 mm instead of stalling on 0.2-0.5 mm histogram plateaus.
+// ---------------------------------------------------------------------------------------------
+
+/// Fixed-image sample set with continuous (fractional) intensity-bin coordinates.
+pub struct PvSampleGrid {
+    pub pts: Vec<f32>,
+    pub fb: Vec<f32>,
+}
+
+impl PvSampleGrid {
+    pub fn len(&self) -> usize {
+        self.fb.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.fb.is_empty()
+    }
+    /// Concatenate two sample sets (used to up-weight the deep-brain DBS target region).
+    pub fn extend_from(&mut self, other: &PvSampleGrid) {
+        self.pts.extend_from_slice(&other.pts);
+        self.fb.extend_from_slice(&other.fb);
+    }
+}
+
+#[inline(always)]
+fn lcg_next(state: &mut u64) -> f64 {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    ((*state >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+/// Continuous MRI intensity -> bin coordinate in [0, n_bins - 1] (robust p2..p98 window).
+#[inline(always)]
+pub fn mri_bin_coord(v: f32, lo: f32, inv_range: f32, n_bins: usize) -> f32 {
+    (1.0 + (v - lo) * inv_range * (n_bins as f32 - 2.0)).clamp(0.0, n_bins as f32 - 1.0)
+}
+
+/// Continuous CT HU -> bin coordinate: air ramp, ~60% of bins for brain/soft tissue, rest for bone.
+#[inline(always)]
+pub fn ct_bin_coord(hu: f32, n_bins: usize) -> f32 {
+    let nb = n_bins as f32;
+    let c = if hu < -150.0 {
+        ((hu + 250.0) / 100.0).clamp(0.0, 1.0)
+    } else if hu <= 120.0 {
+        1.0 + ((hu + 150.0) / 270.0) * (nb * 0.60)
+    } else {
+        1.0 + nb * 0.60 + ((hu - 120.0).min(1600.0) / 1480.0) * (nb * 0.38)
+    };
+    c.clamp(0.0, nb - 1.0)
+}
+
+/// Jittered (stratified random) sampling of the fixed image: one sample per `step_mm` cell, at a
+/// deterministic pseudo-random position inside the cell. `fg_frac` keeps only that fraction of pure
+/// background samples (fixed intensity <= p2), which concentrates the cost on anatomy and boundaries.
+pub fn sample_fixed_jittered(
+    vol: &Volume,
+    step_mm: f64,
+    roi: Roi3D,
+    n_bins: usize,
+    seed: u64,
+    bg_keep_frac: f64,
+) -> PvSampleGrid {
+    let mut pts = Vec::new();
+    let mut fb = Vec::new();
+    let lo = vol.p2.max(vol.min + (vol.max - vol.min) * 0.05);
+    let inv_range = 1.0f32 / (vol.p98 - lo).max(1e-5);
+    let mut st = seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(0xD1B54A32D192ED03);
+    let mut x = roi.xmin;
+    while x <= roi.xmax + 1e-6 {
+        let mut y = roi.ymin;
+        while y <= roi.ymax + 1e-6 {
+            let mut z = roi.zmin;
+            while z <= roi.zmax + 1e-6 {
+                let px = x + (lcg_next(&mut st) - 0.5) * step_mm;
+                let py = y + (lcg_next(&mut st) - 0.5) * step_mm;
+                let pz = z + (lcg_next(&mut st) - 0.5) * step_mm;
+                let keep_draw = lcg_next(&mut st);
+                if let Some(v) = vol.sample_world_checked(px, py, pz) {
+                    if v > lo || keep_draw < bg_keep_frac {
+                        pts.push(px as f32);
+                        pts.push(py as f32);
+                        pts.push(pz as f32);
+                        fb.push(mri_bin_coord(v, lo, inv_range, n_bins));
+                    }
+                }
+                z += step_mm;
+            }
+            y += step_mm;
+        }
+        x += step_mm;
+    }
+    PvSampleGrid { pts, fb }
+}
+
+/// Parzen-window (linear B-spline) partial-volume NMI with optional 3D nonlinear `WarpField`.
+/// Points mapping outside the moving FOV are excluded (instead of being counted as intensity 0),
+/// and moving intensities above `mask_max_moving` (e.g. CT metal / streaks) are ignored.
+pub fn compute_nmi_pv_with_warp(
+    grid: &PvSampleGrid,
+    moving: &Volume,
+    fixed_to_moving: &[f64; 16],
+    warp: Option<&WarpField>,
+    n_bins: usize,
+    mask_max_moving: f32,
+    is_ct_moving: bool,
+) -> f64 {
+    let nb = n_bins.min(32);
+    let mut hist = [0.0f64; 32 * 32];
+    let vm = mat4_mul(&moving.inv_affine, fixed_to_moving);
+    let lo = moving.p2;
+    let inv_range = 1.0f32 / (moving.p98 - lo).max(1e-5);
+    let n_pts = grid.fb.len();
+    let mut used = 0usize;
+    let max_c = nb as f32 - 1.0;
+
+    for i in 0..n_pts {
+        let mut px = grid.pts[i * 3] as f64;
+        let mut py = grid.pts[i * 3 + 1] as f64;
+        let mut pz = grid.pts[i * 3 + 2] as f64;
+        if let Some(wf) = warp {
+            let d = wf.sample_world(px, py, pz);
+            px += d[0];
+            py += d[1];
+            pz += d[2];
+        }
+        let fx = vm[0] * px + vm[1] * py + vm[2] * pz + vm[3];
+        let fy = vm[4] * px + vm[5] * py + vm[6] * pz + vm[7];
+        let fz = vm[8] * px + vm[9] * py + vm[10] * pz + vm[11];
+        let mv = match moving.sample_voxel_checked(fx, fy, fz) {
+            Some(v) => v,
+            None => continue,
+        };
+        if mv > mask_max_moving {
+            continue;
+        }
+        let mc = if is_ct_moving {
+            ct_bin_coord(mv, nb)
+        } else {
+            mri_bin_coord(mv, lo, inv_range, nb)
+        };
+        let fc = grid.fb[i];
+        let f0 = (fc.min(max_c - 1e-4)) as usize;
+        let m0 = (mc.min(max_c - 1e-4)) as usize;
+        let wf = (fc - f0 as f32) as f64;
+        let wm = (mc - m0 as f32) as f64;
+        let r0 = f0 * nb;
+        let r1 = r0 + nb;
+        hist[r0 + m0] += (1.0 - wf) * (1.0 - wm);
+        hist[r0 + m0 + 1] += (1.0 - wf) * wm;
+        hist[r1 + m0] += wf * (1.0 - wm);
+        hist[r1 + m0 + 1] += wf * wm;
+        used += 1;
+    }
+    if used < 200usize.max((n_pts as f64 * 0.40) as usize) {
+        return 0.0;
+    }
+    let inv = 1.0 / (used as f64);
+    let mut h_f = [0.0f64; 32];
+    let mut h_m = [0.0f64; 32];
+    let mut ent_fm = 0.0;
+    for a in 0..nb {
+        let row = a * nb;
+        for b in 0..nb {
+            let c = hist[row + b];
+            if c > 0.0 {
+                h_f[a] += c;
+                h_m[b] += c;
+                let p = c * inv;
+                ent_fm -= p * p.ln();
+            }
+        }
+    }
+    let mut ent_f = 0.0;
+    let mut ent_m = 0.0;
+    for k in 0..nb {
+        if h_f[k] > 0.0 {
+            let p = h_f[k] * inv;
+            ent_f -= p * p.ln();
+        }
+        if h_m[k] > 0.0 {
+            let p = h_m[k] * inv;
+            ent_m -= p * p.ln();
+        }
+    }
+    if ent_fm > 1e-9 {
+        (ent_f + ent_m) / ent_fm
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+pub fn compute_nmi_pv(
+    grid: &PvSampleGrid,
+    moving: &Volume,
+    fixed_to_moving: &[f64; 16],
+    n_bins: usize,
+    mask_max_moving: f32,
+    is_ct_moving: bool,
+) -> f64 {
+    compute_nmi_pv_with_warp(grid, moving, fixed_to_moving, None, n_bins, mask_max_moving, is_ct_moving)
 }
 
 /// Fast Normalized Mutual Information (NMI) with CT piecewise windowing and optional warp field.

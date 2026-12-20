@@ -138,20 +138,29 @@ fn lncc_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inv27 = 1.0 / 27.0;
   let fm = sf * inv27;
   let mm = sm * inv27;
-  let vf = max(sff * inv27 - fm * fm, 1e-4);
-  let vm = max(smm * inv27 - mm * mm, 1e-4);
+  let vf = sff * inv27 - fm * fm;
+  let vm = smm * inv27 - mm * mm;
   let cov = sfm * inv27 - fm * mm;
-  let df = img_fix[idx] - fm;
-  let dm = warped[idx] - mm;
-  let dl_dj = (2.0 * cov / (vf * vm)) * (df - (cov / vm) * dm);
+  if (vf < 6e-4 || vm < 6e-4 || cov <= 0.0) {
+    gx[idx] = 0.0; gy[idx] = 0.0; gz[idx] = 0.0;
+    return;
+  }
+  let vf_vm = vf * vm;
+  let w_snr = vf_vm / (vf_vm + 2.5e-6);
+  let inv_sf = inverseSqrt(vf + 1.2e-3);
+  let inv_sm = inverseSqrt(vm + 1.2e-3);
+  let zf = (img_fix[idx] - fm) * inv_sf;
+  let zm = (warped[idx] - mm) * inv_sm;
+  let diff = zf - zm;
 
-  let dmx = 0.5 * (warped[idx + nn] - warped[idx - nn]);
-  let dmy = 0.5 * (warped[idx + n] - warped[idx - n]);
-  let dmz = 0.5 * (warped[idx + 1u] - warped[idx - 1u]);
+  let sx = 0.25 * ((img_fix[idx + nn] - img_fix[idx - nn]) * inv_sf + (warped[idx + nn] - warped[idx - nn]) * inv_sm);
+  let sy = 0.25 * ((img_fix[idx + n] - img_fix[idx - n]) * inv_sf + (warped[idx + n] - warped[idx - n]) * inv_sm);
+  let sz = 0.25 * ((img_fix[idx + 1u] - img_fix[idx - 1u]) * inv_sf + (warped[idx + 1u] - warped[idx - 1u]) * inv_sm);
+  let factor = w_snr * diff / (sx * sx + sy * sy + sz * sz + 0.40);
 
-  gx[idx] = clamp(dl_dj * dmx, -2.5, 2.5);
-  gy[idx] = clamp(dl_dj * dmy, -2.5, 2.5);
-  gz[idx] = clamp(dl_dj * dmz, -2.5, 2.5);
+  gx[idx] = clamp(factor * sx, -1.5, 1.5);
+  gy[idx] = clamp(factor * sy, -1.5, 1.5);
+  gz[idx] = clamp(factor * sz, -1.5, 1.5);
 }
 `;
 
@@ -194,8 +203,16 @@ fn adam_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v = P.beta2 * v_buf[i] + (1.0 - P.beta2) * g * g;
   m_buf[i] = m;
   v_buf[i] = v;
-  let du = clamp(P.lr * (m * P.inv_b1) / (sqrt(v * P.inv_b2) + 1e-6), -0.5, 0.5);
-  u_buf[i] = clamp(u_buf[i] + du, -7.0, 7.0);
+  let du = clamp(P.lr * (m * P.inv_b1) / (sqrt(v * P.inv_b2) + 0.10), -0.45, 0.45);
+  var u_next = clamp(u_buf[i] + du, -7.0, 7.0);
+  if (x > 0u && x + 1u < P.n && y > 0u && y + 1u < P.n && z > 0u && z + 1u < P.n) {
+    u_next = 0.70 * u_next + 0.05 * (
+      u_buf[i - P.nn] + u_buf[i + P.nn]
+      + u_buf[i - P.n] + u_buf[i + P.n]
+      + u_buf[i - 1u] + u_buf[i + 1u]
+    );
+  }
+  u_buf[i] = u_next;
 }
 `;
 

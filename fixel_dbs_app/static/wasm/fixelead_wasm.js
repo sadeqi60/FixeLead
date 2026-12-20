@@ -33,7 +33,7 @@ export async function initRustWasm() {
   if (_wasmLoadPromise) return _wasmLoadPromise;
 
   _wasmLoadPromise = (async () => {
-    const wasmUrl = new URL("./fixelead_engine.wasm", import.meta.url);
+    const wasmUrl = new URL("./fixelead_engine.wasm?v=18", import.meta.url);
     const resp = await fetch(wasmUrl);
     if (!resp.ok) throw new Error(`Failed to fetch Rust WASM engine (${resp.status})`);
     const bytes = await resp.arrayBuffer();

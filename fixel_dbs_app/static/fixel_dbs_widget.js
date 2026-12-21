@@ -300,16 +300,16 @@ function render({ model, el }) {
     compareResults: null,
   };
 
-  // Directional Lead Orientation State (3D Template-NCC, CT DiODe v3, CT DiODe v2, CT COM, Dual-Plane X-Ray, Manual)
+  // Directional Lead Orientation State (3D Gantry Forward-CT + Bayes, 3D Template-NCC, CT DiODe v3, CT DiODe v2, CT COM, Dual-Plane X-Ray, Manual)
   const orientState = {
-    method: "template_ncc_rust",
+    method: "gantry_forward_rust",
     markerDistOverride: { left: null, right: null },
     apOffset: { left: 0.5, right: -0.4 },
     latOffset: { left: 0.85, right: 0.85 },
     xrayApUrl: null,
     xrayLatUrl: null,
     results: { left: null, right: null },
-    status: "Load a thin-slice Post-op CT for 3D Template-NCC / DiODe v3 detection, or choose Dual-Plane X-Ray / Manual.",
+    status: "Load a thin-slice Post-op CT for 3D Gantry Forward-CT + Bayesian detection, or choose Dual-Plane X-Ray / Manual.",
   };
 
   let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
@@ -2074,7 +2074,7 @@ function render({ model, el }) {
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
         ${isCT
-          ? `<div class="fdbs-slider-row"><span>CT Metal HU</span><input type="range" id="p-hu" min="1000" max="3000" step="50" value="${patient.huThreshold}"/><span class="fdbs-val" id="p-hu-v">${patient.huThreshold}</span></div>`
+          ? `<div class="fdbs-slider-row"><span>CT Metal HU</span><input type="range" id="p-hu" min="1000" max="${(patient.ctVol?.max || 0) > 4500 ? 12000 : 3000}" step="${(patient.ctVol?.max || 0) > 4500 ? 100 : 50}" value="${patient.huThreshold}"/><span class="fdbs-val" id="p-hu-v">${patient.huThreshold}</span></div>`
           : `<div class="fdbs-slider-row"><span>MRI Void</span><input type="range" id="p-void" min="0.08" max="0.50" step="0.02" value="${patient.mriVoidCutoff}"/><span class="fdbs-val" id="p-void-v">${patient.mriVoidCutoff.toFixed(2)}</span></div>`}
         <div class="fdbs-row" style="gap:6px;">
           <button class="fdbs-btn active" id="p-run-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""}>${patient.busy ? `<span class="fdbs-spinner-sm"></span>Running…` : `Run Full Pipeline`}</button>
@@ -2385,9 +2385,9 @@ function render({ model, el }) {
             for (const ld of leads) {
               const ms = LEAD_MARKER_SPECS[ld.model];
               if (!ld.enabled || !ms?.directional) continue;
-              const ctOrientMethod = ["template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method)
+              const ctOrientMethod = ["gantry_forward_rust", "template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method)
                 ? orientState.method
-                : "template_ncc_rust";
+                : "gantry_forward_rust";
               const oRes = estimateLeadOrientationCT(patient.ctVol, mniToPost, ld, {
                 method: ctOrientMethod,
                 warpNudge: patient.warpNudge,
@@ -2395,11 +2395,12 @@ function render({ model, el }) {
               });
               orientState.results[ld.id] = oRes;
               ld.rotDeg = oRes.angleDeg;
-              oParts.push(`${ld.id === "left" ? "L" : "R"}=${oRes.angleDeg > 0 ? "+" : ""}${oRes.angleDeg}° (${oRes.confidence}%)`);
+              const uTag = oRes.uncertaintyDeg != null ? `±${oRes.uncertaintyDeg}°` : "";
+              oParts.push(`${ld.id === "left" ? "L" : "R"}=${oRes.angleDeg > 0 ? "+" : ""}${oRes.angleDeg}° (${oRes.confidence}%${uTag ? `, ${uTag}` : ""})`);
             }
             if (oParts.length) {
               updateAll(true);
-              lines.push(`<b>4. DiODe Orientation</b>: ${oParts.join(", ")} — inspect in <b>Orient</b> tab`);
+              lines.push(`<b>4. 3D Gantry Orientation</b>: ${oParts.join(", ")} — inspect in <b>Orient</b> tab`);
             }
           }
           patient.statusLog = lines.join("<br/>");
@@ -2760,12 +2761,19 @@ function render({ model, el }) {
       const lead = leads[activeLeadIdx] || leads[0];
       const lid = lead.id;
       const mSpec = LEAD_MARKER_SPECS[lead.model] || { directional: false, markerDistMm: 10.75, label: "Unknown" };
-      const curDist = orientState.markerDistOverride[lid] ?? (mSpec.markerDistMm || 10.75);
+      const hasManualDist = orientState.markerDistOverride[lid] != null;
+      const curDist = orientState.markerDistOverride[lid] ?? (orientState.results[lid]?.markerDistMm || mSpec.markerDistMm || 10.75);
       const hasCT = Boolean(patient.ctVol && patient.postopModality === "ct");
       const hasPostMRI = Boolean(patient.ctVol && patient.postopModality === "mri");
       const ctRes = orientState.results[lid];
 
       const METHOD_INFO = {
+        gantry_forward_rust: {
+          title: "3D Gantry Forward-CT + Bayesian Multi-Level",
+          needs: "Post-op CT (12-bit or 16-bit Extended-HU) + reconstructed lead trajectory; models steep θ_CT up to ~78°.",
+          accuracy: "±3–9° (self-calibrated ring 3D PSF + oblique tilt-shear cancellation)",
+          ambiguity: "Calibrated Mardia-Jupp posterior integrating m=1 marker(s), gantry Radon streak & m=3 segmented trifoil.",
+        },
         template_ncc_rust: {
           title: "3D Template-NCC (Marker + Streak Model)",
           needs: "Thin-slice Post-op CT (≤ 1.0 mm) + reconstructed lead trajectory.",
@@ -2803,8 +2811,9 @@ function render({ model, el }) {
           ambiguity: "Direct interactive dial or preset angle.",
         },
       };
-      const isCTOrientMethod = ["template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method);
-      const mInfo = METHOD_INFO[orientState.method] || METHOD_INFO.template_ncc_rust;
+      const CT_ORIENT_METHODS = ["gantry_forward_rust", "template_ncc_rust", "diode_v3_rust", "diode_v2", "com"];
+      const isCTOrientMethod = CT_ORIENT_METHODS.includes(orientState.method);
+      const mInfo = METHOD_INFO[orientState.method] || METHOD_INFO.gantry_forward_rust;
 
       // Card 1: Lead, Method & Required Data Matrix
       const cfgCard = document.createElement("div");
@@ -2834,7 +2843,10 @@ function render({ model, el }) {
           <div class="fdbs-orient-pills">
             <span class="fdbs-pill-badge ${hasCT ? "ok" : "warn"}">Post-op CT: ${hasCT ? "Loaded ✓" : "Not loaded"}</span>
             ${ctRes ? `<span class="fdbs-pill-badge ${ctRes.polarQuality === "optimal" ? "ok" : ctRes.polarQuality === "moderate" ? "mid" : "warn"}">θ<sub>CT</sub>: ${ctRes.polarAngleDeg}° (${ctRes.polarQuality})</span>` : ""}
-            ${ctRes ? `<span class="fdbs-pill-badge ok">Conf: ${ctRes.confidence}%</span>` : ""}
+            ${ctRes ? `<span class="fdbs-pill-badge ${ctRes.confidence >= 85 ? "ok" : ctRes.confidence >= 60 ? "mid" : "warn"}">Conf: ${ctRes.confidence}%${ctRes.uncertaintyDeg != null ? ` (±${ctRes.uncertaintyDeg}°)` : ""}</span>` : ""}
+            ${ctRes?.markerSnrSigma != null ? `<span class="fdbs-pill-badge ${ctRes.markerSnrSigma >= 4.5 ? "ok" : ctRes.markerSnrSigma >= 2.5 ? "mid" : "warn"}">SNR: ${ctRes.markerSnrSigma}σ</span>` : ""}
+            ${ctRes?.isExtendedHu ? `<span class="fdbs-pill-badge ok">16-bit Ext-HU</span>` : ""}
+            ${ctRes?.isDualMarker ? `<span class="fdbs-pill-badge ok">Dual-Marker 120°</span>` : ""}
           </div>
           ${hasPostMRI ? `<div class="fdbs-orient-warn" style="margin-top:4px;">Post-op MRI susceptibility voids (~3–4 mm) obscure the sub-mm orientation marker. Use <b>Thin-Slice Post-op CT</b> or <b>Dual-Plane X-Ray</b> for true orientation.</div>` : ""}
         </div>
@@ -2857,8 +2869,8 @@ function render({ model, el }) {
         </div>
         ${isCTOrientMethod ? `
           <div class="fdbs-slider-row">
-            <span>Marker (mm)</span>
-            <input type="range" id="o-mdist" min="7.5" max="14.5" step="0.25" value="${curDist}"/>
+            <span title="Double-click slider to restore automatic 3D axial marker search">Marker ${hasManualDist ? "(lock)" : "(auto)"}</span>
+            <input type="range" id="o-mdist" min="7.5" max="16.5" step="0.25" value="${curDist}" title="Drag to lock manual marker distance (mm), or double-click to reset to Auto"/>
             <span class="fdbs-val" id="o-mdist-v">${curDist.toFixed(2)}</span>
           </div>
           <div class="fdbs-row" style="gap:6px;">
@@ -3073,7 +3085,8 @@ function render({ model, el }) {
       // Bind Method glassy dropdown
       const methodSel = createGlassySelect({
         options: [
-          { value: "template_ncc_rust", label: "3D Template-NCC (Recommended)" },
+          { value: "gantry_forward_rust", label: "3D Gantry Forward-CT + Bayes (Recommended)" },
+          { value: "template_ncc_rust", label: "3D Template-NCC (Marker + Streak)" },
           { value: "diode_v3_rust", label: "CT DiODe v3 (Multi-Slice)" },
           { value: "diode_v2", label: "CT DiODe v2 (Streak FFT + COM)" },
           { value: "com", label: "CT Center-of-Mass (COM Core)" },
@@ -3087,14 +3100,23 @@ function render({ model, el }) {
       cfgCard.querySelector("#o-method-host").appendChild(methodSel.el);
 
       // Helper to run CT orientation on a lead
+      const formatMethodShort = (m) =>
+        m === "gantry_forward_rust" ? "3D Gantry Forward-CT"
+        : m === "template_ncc_rust" ? "3D Template-NCC"
+        : m === "diode_v3_rust" ? "CT DiODe v3"
+        : m === "com" ? "CT COM"
+        : "CT DiODe v2";
+
       const runCTOrient = (targetLead) => {
         if (!patient.ctVol || patient.postopModality !== "ct") return null;
         const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
         const ms = LEAD_MARKER_SPECS[targetLead.model] || { markerDistMm: 10.75 };
-        const dist = orientState.markerDistOverride[targetLead.id] ?? (ms.markerDistMm || 10.75);
+        const manualOverride = orientState.markerDistOverride[targetLead.id];
+        const dist = manualOverride ?? (ms.markerDistMm || 10.75);
         const res = estimateLeadOrientationCT(patient.ctVol, mniToPost, targetLead, {
-          method: ["template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method) ? orientState.method : "template_ncc_rust",
+          method: CT_ORIENT_METHODS.includes(orientState.method) ? orientState.method : "gantry_forward_rust",
           markerDistMm: dist,
+          lockMarkerDist: manualOverride != null,
           warpNudge: patient.warpNudge,
           warpField: patient.postopWarpField || patient.warpField,
         });
@@ -3105,6 +3127,12 @@ function render({ model, el }) {
 
       const mdistEl = vizCard.querySelector("#o-mdist");
       if (mdistEl) {
+        mdistEl.addEventListener("dblclick", () => {
+          orientState.markerDistOverride[lid] = null;
+          if (hasCT) runCTOrient(lead);
+          updateAll(true);
+          renderSidebar();
+        });
         mdistEl.addEventListener("input", (e) => {
           const val = parseFloat(e.target.value);
           orientState.markerDistOverride[lid] = val;
@@ -3112,7 +3140,7 @@ function render({ model, el }) {
           if (hasCT) {
             const res = runCTOrient(lead);
             if (res) {
-              orientState.status = `${lead.label} @ ${val.toFixed(2)} mm: <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b> (COM ${res.comAngleDeg}°, DiODe ${res.diodeAngleDeg}°, conf ${res.confidence}%)`;
+              orientState.status = `${lead.label} @ ${val.toFixed(2)} mm: <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b> (COM ${res.comAngleDeg}°, Streak ${res.diodeAngleDeg}°, conf ${res.confidence}% ±${res.uncertaintyDeg ?? "—"}°)`;
               vizCard.querySelector("#o-log").innerHTML = orientState.status;
               vizCard.querySelector("#o-deg-badge").textContent = `${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°`;
               vizCard.querySelector("#o-rot-fine").value = Math.round(res.angleDeg);
@@ -3129,7 +3157,10 @@ function render({ model, el }) {
         detOne.addEventListener("click", () => {
           const res = runCTOrient(lead);
           if (res) {
-            orientState.status = `<b>${lead.label} (${res.method === "com" ? "CT COM" : "CT DiODe v2"})</b>: φ = <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b> (alt 180°: ${res.altAngleDeg}°) · θ<sub>CT</sub> = ${res.polarAngleDeg}° · Confidence ${res.confidence}%`;
+            const extra = res.markerSnrSigma != null
+              ? ` · SNR ${res.markerSnrSigma}σ${res.modelR2 ? ` (R²=${res.modelR2.toFixed(2)})` : ""}`
+              : "";
+            orientState.status = `<b>${lead.label} (${formatMethodShort(res.method)})</b>: φ = <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}° ±${res.uncertaintyDeg ?? "—"}°</b> @ ${res.markerDistMm} mm · θ<sub>CT</sub> = ${res.polarAngleDeg}° · Conf <b>${res.confidence}%</b>${extra}`;
             updateAll(true);
             renderSidebar();
           }
@@ -3143,7 +3174,10 @@ function render({ model, el }) {
           for (const ld of leads) {
             if (!ld.enabled) continue;
             const res = runCTOrient(ld);
-            if (res) msgs.push(`<b>${ld.label}</b>: ${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}° (${res.confidence}%)`);
+            if (res) {
+              const uStr = res.uncertaintyDeg != null ? ` ±${res.uncertaintyDeg}°` : "";
+              msgs.push(`<b>${ld.label}</b>: ${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°${uStr} (<b>${res.confidence}%</b>)`);
+            }
           }
           orientState.status = msgs.length ? `Detected bilateral orientation — ${msgs.join(" | ")}` : "No enabled leads.";
           updateAll(true);
@@ -4137,13 +4171,16 @@ function render({ model, el }) {
       for (const side of ["left", "right"]) {
         const or = orientState.results?.[side];
         if (!or) continue;
-        const mLabel = or.method === "template_ncc_rust" ? "3D Template-NCC"
+        const mLabel = or.method === "gantry_forward_rust" ? "3D Gantry Forward-CT"
+          : or.method === "template_ncc_rust" ? "3D Template-NCC"
           : or.method === "diode_v3_rust" ? "CT DiODe v3"
           : or.method === "com" ? "CT COM"
           : "CT DiODe v2";
+        const uPdf = or.uncertaintyDeg != null ? ` +- ${or.uncertaintyDeg} deg` : "";
+        const snrPdf = or.markerSnrSigma != null ? `  |  SNR=${or.markerSnrSigma}sigma` : "";
         qcLines.push([
           `Orient (${side === "left" ? "L" : "R"})`,
-          `${mLabel}: phi=${or.angleDeg >= 0 ? "+" : ""}${or.angleDeg} deg (alt180: ${or.altAngleDeg} deg)  |  CT Polar=${or.polarAngleDeg} deg (${or.polarQuality})  |  Conf=${or.confidence}%`,
+          `${mLabel}: phi=${or.angleDeg >= 0 ? "+" : ""}${or.angleDeg}${uPdf} (alt180: ${or.altAngleDeg} deg)  |  CT Polar=${or.polarAngleDeg} deg (${or.polarQuality})  |  Conf=${or.confidence}%${snrPdf}`,
         ]);
       }
 

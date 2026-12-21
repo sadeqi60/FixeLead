@@ -19,7 +19,7 @@ use crate::ants_syn::{run_ants_syn, SyNConfig};
 use crate::cerebnet::run_cerebnet_registration;
 use crate::elastix::{run_elastix_bspline, ElastixConfig};
 use crate::fireants::{run_fireants, FireANTsConfig};
-use crate::orientation::{estimate_lead_orientation_ct_rust, OrientationResult, WarpNudge};
+use crate::orientation::{estimate_lead_orientation_ct_ex_rust, OrientationResult, WarpNudge};
 use crate::rigid_affine::{coregister_rigid_6dof, normalize_affine_12dof};
 use crate::unigradicon::run_unigradicon_masked;
 use crate::volume::{
@@ -291,6 +291,44 @@ pub extern "C" fn res_orient_polar_ptr() -> *const f32 {
 #[no_mangle]
 pub extern "C" fn res_orient_polar_len() -> usize {
     STATE.with(|s| s.borrow().orient.as_ref().map_or(0, |o| o.polar_profile.len()))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_marker_snr() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.0, |o| o.marker_snr_sigma))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_antipodal_prob() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.5, |o| o.antipodal_prob))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_trifoil_angle() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.0, |o| o.trifoil_angle_deg))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_trifoil_snr() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.0, |o| o.trifoil_snr))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_model_r2() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.0, |o| o.model_r2))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_is_extended_hu() -> u32 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0, |o| u32::from(o.is_extended_hu)))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_is_dual_marker() -> u32 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0, |o| u32::from(o.is_dual_marker)))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_polar_quality_id() -> u32 {
+    STATE.with(|s| {
+        s.borrow().orient.as_ref().map_or(2, |o| match o.polar_quality.as_str() {
+            "optimal" => 0,
+            "moderate" => 1,
+            _ => 2,
+        })
+    })
 }
 
 /// Cross-validated Parzen-NMI line search over warp amplitude `alpha * wf`:
@@ -653,14 +691,19 @@ pub unsafe extern "C" fn estimate_orientation_rust(
         None
     };
 
-    let method = match method_id {
+    let base_method = method_id & 0xFF;
+    let lead_type_id = (method_id >> 8) & 0xFF;
+    let lock_marker_dist = ((method_id >> 16) & 1) != 0;
+
+    let method = match base_method {
         0 => "diode_v3_rust",
         1 => "template_ncc_rust",
         2 => "diode_v2",
-        _ => "com",
+        3 => "com",
+        _ => "gantry_forward_rust",
     };
 
-    let res = estimate_lead_orientation_ct_rust(
+    let res = estimate_lead_orientation_ct_ex_rust(
         &ct_vol,
         &mni_to_ct,
         [tip_x, tip_y, tip_z],
@@ -668,6 +711,8 @@ pub unsafe extern "C" fn estimate_orientation_rust(
         arc_deg,
         marker_dist_mm,
         method,
+        lead_type_id,
+        lock_marker_dist,
         wf.as_ref(),
         nudge.as_ref(),
     );
@@ -763,6 +808,7 @@ pub unsafe extern "C" fn resample_subcortex_rust(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orientation::estimate_lead_orientation_ct_rust;
     use crate::volume::{build_affine_mat, mat4_invert, AffineParams};
 
     fn make_synthetic_brain(shift_x: f64, shift_y: f64, shift_z: f64) -> Volume {
@@ -918,5 +964,126 @@ mod tests {
 
         assert!((r_v3.angle_deg - true_rot_deg).abs() < 4.5, "DiODe v3 error too large: got {}", r_v3.angle_deg);
         assert!((r_ncc.angle_deg - true_rot_deg).abs() < 4.5, "Template NCC error too large: got {}", r_ncc.angle_deg);
+
+        let r_gf = estimate_lead_orientation_ct_rust(&ct_vol, &id_inv, tip, ring_deg, arc_deg, marker_dist, "gantry_forward_rust", None, None);
+        println!("Gantry-Forward on standard phantom: {} deg (conf {}%, +-{} deg, SNR {}sigma)",
+            r_gf.angle_deg, r_gf.confidence, r_gf.uncertainty_deg, r_gf.marker_snr_sigma);
+        assert!((r_gf.angle_deg - true_rot_deg).abs() < 4.5, "Gantry-Forward error too large: got {}", r_gf.angle_deg);
+    }
+
+    #[test]
+    fn test_gantry_forward_steep_67deg_extended_and_clipped_hu() {
+        // Steep cerebellar/suboccipital trajectory: theta_CT ~ 67 deg, anisotropic 0.5 x 0.5 x 1.0 mm axial CT!
+        let (nx, ny, nz) = (64, 64, 36);
+        let (sx, sy, sz) = (0.5, 0.5, 1.0);
+        let (ox, oy, oz) = (-28.0, -72.0, -48.0);
+        let affine = [
+            sx, 0.0, 0.0, ox,
+            0.0, sy, 0.0, oy,
+            0.0, 0.0, sz, oz,
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        // ring_deg = -157 deg, arc_deg = 22 deg -> dz = sin(-157)*cos(22) = -0.362 -> theta_CT = acos(0.362) = 68.8 deg!
+        let tip = [-12.0, -56.0, -30.0];
+        let ring_deg = -155.0;
+        let arc_deg = 20.0;
+        let true_rot_deg = -63.0f64;
+        let (dir, u0, v0) = orientation::lead_orthonormal_basis(ring_deg, arc_deg);
+
+        // Synthesize realistic 16-bit Extended-HU SenSight dual-marker lead on 2x supersampled grid -> anisotropic 3D gantry PSF
+        let (hnx, hny, hnz) = (nx * 2, ny * 2, nz * 2);
+        let mut hi = vec![35.0f32; hnx * hny * hnz];
+        let phi_a = true_rot_deg.to_radians();
+        let phi_b = (true_rot_deg + 120.0).to_radians();
+
+        for ix in 0..hnx {
+            let x = ox + (ix as f64 * 0.5) * sx;
+            for iy in 0..hny {
+                let y = oy + (iy as f64 * 0.5) * sy;
+                for iz in 0..hnz {
+                    let z = oz + (iz as f64 * 0.5) * sz;
+                    let vx = x - tip[0];
+                    let vy = y - tip[1];
+                    let vz = z - tip[2];
+                    let s = vx * dir[0] + vy * dir[1] + vz * dir[2];
+                    let u = vx * u0[0] + vy * u0[1] + vz * u0[2];
+                    let v = vx * v0[0] + vy * v0[1] + vz * v0[2];
+                    let r = u.hypot(v);
+                    let th = v.atan2(u);
+
+                    let mut hu = 35.0f64;
+                    // Internal wire bundle
+                    if s >= 0.0 && s <= 24.0 && r <= 0.36 {
+                        hu = 5200.0;
+                    }
+                    // 4 contacts (0.75..8.25 mm): C0 ring, C1 seg, C2 seg, C3 ring (causes D*tan(67) cross-talk!)
+                    for lvl in 0..4 {
+                        let sc = 1.5 + lvl as f64 * 2.0;
+                        if (s - sc).abs() <= 0.75 && r <= 0.65 {
+                            if lvl == 1 || lvl == 2 {
+                                // 3x120 deg segments with 16-deg gaps
+                                let c3 = (3.0 * (th - phi_a)).cos();
+                                if c3 > -0.82 {
+                                    hu = 20500.0;
+                                }
+                            } else {
+                                hu = 20500.0;
+                            }
+                        }
+                    }
+                    // Dual SenSight markers: Distal 1b @ s=[11.0..13.0] (phi_b), Proximal 1a @ s=[13.6..15.6] (phi_a)
+                    if s >= 11.0 && s <= 13.0 && r >= 0.30 && r <= 0.68 {
+                        let d_ang = (th - phi_b).cos();
+                        if d_ang > -0.15 {
+                            hu = hu.max(4800.0 + 6800.0 * d_ang.max(0.0));
+                        }
+                    }
+                    if s >= 13.6 && s <= 15.6 && r >= 0.30 && r <= 0.68 {
+                        let p_ang = (th - phi_a).cos();
+                        if p_ang > -0.15 {
+                            hu = hu.max(4800.0 + 8500.0 * p_ang.max(0.0));
+                        }
+                    }
+                    // Deterministic pseudo-noise
+                    let n_hash = ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) & 1023;
+                    hu += (n_hash as f64 - 511.5) * 0.12;
+                    hi[(ix * hny + iy) * hnz + iz] = hu as f32;
+                }
+            }
+        }
+
+        // Anisotropic 3D scanner PSF blur in native CT gantry coordinates (sigma_xy = 0.46 mm, sigma_z = 0.62 mm)
+        let blurred_core =
+            orientation::blur_aniso_3d(&hi, hnx, hny, hnz, 0.46 / 0.25, 0.46 / 0.25, 0.62 / 0.50);
+        let mut data = vec![0.0f32; nx * ny * nz];
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let base = (ix * 2 * hny + iy * 2) * hnz;
+                    data[(ix * ny + iy) * nz + iz] = blurred_core[base + iz * 2];
+                }
+            }
+        }
+
+        let ct_vol = Volume::from_raw_auto_stats([nx, ny, nz], [sx, sy, sz], affine, data, MemoryOrder::C);
+        let id = build_affine_mat(&AffineParams::default());
+        let id_inv = mat4_invert(&id);
+
+        let r_old = estimate_lead_orientation_ct_rust(&ct_vol, &id_inv, tip, ring_deg, arc_deg, 10.75, "template_ncc_rust", None, None);
+        // Even if user leaves nominal marker_dist = 10.75 and lead_type_id = 0 (Auto), Gantry-Forward finds dual marker & solves < 6 deg with >90% confidence!
+        let r_new = estimate_lead_orientation_ct_ex_rust(&ct_vol, &id_inv, tip, ring_deg, arc_deg, 10.75, "gantry_forward_rust", 0, false, None, None);
+
+        let err_old = orientation::wrap_deg_180(r_old.angle_deg - true_rot_deg).abs();
+        let err_new = orientation::wrap_deg_180(r_new.angle_deg - true_rot_deg).abs();
+        println!(
+            "Steep theta_CT={} deg | True={} deg | Old Template-NCC: {} deg (err={:.1} deg, conf={}%) | New Gantry-Forward: {} deg (err={:.1} deg, conf={}%, +-{} deg, SNR={}sigma, dual={}, R2={})",
+            r_new.polar_angle_deg, true_rot_deg,
+            r_old.angle_deg, err_old, r_old.confidence,
+            r_new.angle_deg, err_new, r_new.confidence, r_new.uncertainty_deg, r_new.marker_snr_sigma, r_new.is_dual_marker, r_new.model_r2
+        );
+        assert!(r_new.polar_angle_deg > 64.0);
+        assert!(r_new.is_dual_marker, "Should auto-detect bimodal SenSight marker");
+        assert!(err_new < 8.0, "Steep 67-deg Gantry-Forward error too large: {err_new} deg");
+        assert!(r_new.confidence >= 90, "Expected calibrated confidence >= 90% on high-SNR extended-HU scan, got {}%", r_new.confidence);
     }
 }

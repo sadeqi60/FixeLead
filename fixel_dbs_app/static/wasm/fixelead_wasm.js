@@ -26,6 +26,7 @@ export const ORIENT_METHOD_IDS = {
   template_ncc_rust: 1,
   diode_v2: 2,
   com: 3,
+  gantry_forward_rust: 4,
 };
 
 export async function initRustWasm() {
@@ -33,7 +34,7 @@ export async function initRustWasm() {
   if (_wasmLoadPromise) return _wasmLoadPromise;
 
   _wasmLoadPromise = (async () => {
-    const wasmUrl = new URL("./fixelead_engine.wasm?v=18", import.meta.url);
+    const wasmUrl = new URL("./fixelead_engine.wasm?v=19", import.meta.url);
     const resp = await fetch(wasmUrl);
     if (!resp.ok) throw new Error(`Failed to fetch Rust WASM engine (${resp.status})`);
     const bytes = await resp.arrayBuffer();
@@ -200,7 +201,7 @@ export function integrateSvfRustSync(v0, v1, v2, N, steps = 5) {
   }
 }
 
-export function estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist, method, warpField, warpNudge) {
+export function estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist, method, warpField, warpNudge, options = {}) {
   if (!_wasmInstance) return null;
   const ex = _wasmInstance;
   const ctBuf = allocAndCopyF32(ex, ctVol.data);
@@ -211,7 +212,17 @@ export function estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist,
   const wdz = warpField ? allocAndCopyF32(ex, warpField.dz) : { ptr: 0, bytes: 0 };
 
   try {
-    const mid = ORIENT_METHOD_IDS[method] ?? 0;
+    const baseMid = ORIENT_METHOD_IDS[method] ?? 4;
+    const modelStr = String(lead?.model || "");
+    const leadTypeId = Number.isInteger(options.leadTypeId)
+      ? options.leadTypeId
+      : modelStr.includes("SenSight")
+        ? 2
+        : (modelStr.includes("Cartesia") || modelStr.includes("Infinity"))
+          ? 1
+          : 0;
+    const lockBit = options.lockMarkerDist ? (1 << 16) : 0;
+    const mid = (baseMid & 0xff) | ((leadTypeId & 0xff) << 8) | lockBit;
     const hasNudge = warpNudge ? 1 : 0;
     ex.estimate_orientation_rust(
       ctBuf.ptr, ctVol.shape[0], ctVol.shape[1], ctVol.shape[2],
@@ -239,7 +250,9 @@ export function estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist,
     );
 
     const polarAngleDeg = ex.res_orient_polar_angle();
-    const polarQuality = polarAngleDeg <= 35 ? "optimal" : polarAngleDeg <= 55 ? "moderate" : "low";
+    const pqId = ex.res_orient_polar_quality_id ? ex.res_orient_polar_quality_id() : -1;
+    const polarQuality = pqId === 0 ? "optimal" : pqId === 1 ? "moderate" : pqId === 2 ? "low"
+      : (polarAngleDeg <= 35 ? "optimal" : polarAngleDeg <= 55 ? "moderate" : "low");
     const sLen = ex.res_orient_slice_len();
     const pLen = ex.res_orient_polar_len();
     const sliceU8 = new Uint8Array(ex.memory.buffer, ex.res_orient_slice_ptr(), sLen).slice();
@@ -256,6 +269,13 @@ export function estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist,
       confidence: ex.res_orient_confidence(),
       uncertaintyDeg: ex.res_orient_uncertainty(),
       markerDistMm: ex.res_orient_marker_dist(),
+      markerSnrSigma: ex.res_orient_marker_snr ? ex.res_orient_marker_snr() : null,
+      antipodalProb: ex.res_orient_antipodal_prob ? ex.res_orient_antipodal_prob() : null,
+      trifoilAngleDeg: ex.res_orient_trifoil_angle ? ex.res_orient_trifoil_angle() : null,
+      trifoilSnr: ex.res_orient_trifoil_snr ? ex.res_orient_trifoil_snr() : null,
+      modelR2: ex.res_orient_model_r2 ? ex.res_orient_model_r2() : null,
+      isExtendedHu: ex.res_orient_is_extended_hu ? Boolean(ex.res_orient_is_extended_hu()) : false,
+      isDualMarker: ex.res_orient_is_dual_marker ? Boolean(ex.res_orient_is_dual_marker()) : false,
       sliceSize: 64,
       sliceFovMm: 12.0,
       sliceU8,

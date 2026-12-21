@@ -2493,10 +2493,34 @@ export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold
   };
   const fitSide = (pts) => {
     const inl = selectLeadInliers(pts);
-    const fit = fitLeadPCA(inl || pts);
+    let fit = fitLeadPCA(inl || pts);
+    if (inl && fit) {
+      // Refine trajectory on the rigid distal 18.5 mm electrode-and-marker assembly so proximal burr-hole wire
+      // curvature and nonlinear MNI warp bending do not twist the distal contact/marker axis!
+      const { dir } = leadOrthonormalBasis(fit.ringDeg, fit.arcDeg);
+      const distalPts = [];
+      let maxW = 0;
+      for (const p of inl) {
+        const s = (p[0] - fit.tip[0]) * dir[0] + (p[1] - fit.tip[1]) * dir[1] + (p[2] - fit.tip[2]) * dir[2];
+        if (s >= -2.5 && s <= 18.5) {
+          distalPts.push(p);
+          if (p[3] > maxW) maxW = p[3];
+        }
+      }
+      if (distalPts.length >= 14) {
+        // On 16-bit extended-HU CTs (maxW > 4000), emphasize metallic contacts & marker core over blooming halo
+        const coreFloor = maxW > 4000 ? maxW * 0.16 : 0;
+        const coreDistal = coreFloor > 0
+          ? distalPts.filter((p) => p[3] >= coreFloor).map((p) => [p[0], p[1], p[2], Math.min(18000, p[3] - coreFloor + 100)])
+          : distalPts;
+        const dFit = fitLeadPCA(coreDistal.length >= 12 ? coreDistal : distalPts);
+        if (dFit) {
+          dFit.nVoxels = fit.nVoxels;
+          fit = dFit;
+        }
+      }
+    }
     if (fit) fit.robust = Boolean(inl);
-    // Profile-based tip refinement (refineTipByProfile) is available but off by default: on the built-in phantom it moved
-    // the tip ~0.6 mm deeper (bloom), and it is unvalidated against real ground truth. The 4th-percentile end is kept.
     return options.refineTip ? refineTipByProfile(fit, sampleMni, false) : fit;
   };
   return {
@@ -2583,11 +2607,11 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
 
 // ---- Stage 6: Directional DBS Lead Orientation Estimation (CT DiODe v2, CT COM, Dual-Plane X-Ray) ----
 export const LEAD_MARKER_SPECS = {
-  "Boston Vercise Cartesia (1-3-3-1)": { directional: true, markerDistMm: 10.75, label: "Radiopaque C-band (10.75 mm from tip, aligned to C1a/C2a)" },
-  "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 10.5, label: "Radiopaque B-marker (10.5 mm from tip, aligned to Seg A)" },
-  "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 10.25, label: "Dual-window radiopaque marker (10.25 mm from tip, aligned to Seg A)" },
-  "Medtronic 3389 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, label: "Omnidirectional ring lead (no orientation marker)" },
-  "Medtronic 3387 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, label: "Omnidirectional ring lead (no orientation marker)" },
+  "Boston Vercise Cartesia (1-3-3-1)": { directional: true, markerDistMm: 10.75, dualMarker: false, label: "Radiopaque C-band (10.75 mm from tip, aligned to C1a/C2a)" },
+  "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 10.5, dualMarker: false, label: "Radiopaque B-marker (10.5 mm from tip, aligned to Seg A)" },
+  "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 13.4, dualMarker: true, label: "Dual triangular markers (11.9 mm Seg B +120° & 14.9 mm Seg A 0°)" },
+  "Medtronic 3389 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
+  "Medtronic 3387 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
 };
 
 // Exact match to Three.js Quaternion.setFromUnitVectors((0,1,0), dir) so rotDeg=0 aligns with Segment A (u0)
@@ -2631,13 +2655,16 @@ function wrapDeg180(deg) {
 export function estimateLeadOrientationCT(ctVol, mniToCtMat, lead, options = {}) {
   if (!ctVol || !lead) throw new Error("Post-op CT volume and lead are required.");
   const spec = LEAD_MARKER_SPECS[lead.model] || LEAD_MARKER_SPECS["Boston Vercise Cartesia (1-3-3-1)"];
-  const method = options.method || "template_ncc_rust"; // "template_ncc_rust" | "diode_v3_rust" | "diode_v2" | "com"
+  const method = options.method || "gantry_forward_rust"; // "gantry_forward_rust" | "template_ncc_rust" | "diode_v3_rust" | "diode_v2" | "com"
   const warpNudge = options.warpNudge || null;
   const warpField = options.warpField || null;
   const markerDist = Number.isFinite(options.markerDistMm) ? options.markerDistMm : (spec.markerDistMm || 10.75);
 
-  // Use compiled Rust WASM orientation engine (supports Template-NCC 3D, DiODe v3 Multi-Slice, DiODe v2, COM)
-  const rustRes = estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist, method, warpField, warpNudge);
+  // Use compiled Rust WASM orientation engine (supports 3D Gantry Forward-CT + Bayes, Template-NCC 3D, DiODe v3, DiODe v2, COM)
+  const rustRes = estimateOrientationRustSync(ctVol, mniToCtMat, lead, markerDist, method, warpField, warpNudge, {
+    leadTypeId: options.leadTypeId,
+    lockMarkerDist: Boolean(options.lockMarkerDist),
+  });
   if (rustRes) return rustRes;
 
   const { dir, u0, v0 } = leadOrthonormalBasis(lead.ringDeg, lead.arcDeg);
@@ -2727,8 +2754,9 @@ export function estimateLeadOrientationCT(ctVol, mniToCtMat, lead, options = {})
     }
   }
   const sliceU8 = new Uint8Array(S * S);
-  const sLo = Math.max(-200, sMin);
-  const sHi = Math.max(sLo + 400, Math.min(3400, sMax));
+  const isExtHu = sMax > 3800;
+  const sLo = isExtHu ? Math.max(0, sMin) : Math.max(-200, sMin);
+  const sHi = isExtHu ? Math.max(sLo + 800, sMax * 0.96) : Math.max(sLo + 400, Math.min(3400, sMax));
   const sScale = 255 / (sHi - sLo);
   for (let i = 0; i < S * S; i++) {
     sliceU8[i] = Math.max(0, Math.min(255, Math.round((sliceRaw[i] - sLo) * sScale)));

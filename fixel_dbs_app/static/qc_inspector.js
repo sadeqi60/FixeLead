@@ -379,15 +379,14 @@ export function createQCInspector({
     <div class="qc-shell">
       <div class="qc-topbar">
         <div class="qc-brand">
-          <div class="qc-brand-dot"></div>
-          <div class="qc-brand-title">Fixelead Registration QC</div>
+          <div class="qc-brand-title">Registration QC</div>
         </div>
         <div class="qc-mode-switch" id="qc-domain-switch">
-          <button class="qc-seg-btn active" data-domain="coreg">1. Co-Registration QC <span class="qc-seg-tag">CT/MRI ↔ MRI</span></button>
-          <button class="qc-seg-btn" data-domain="norm">2. Normalization QC <span class="qc-seg-tag">Native ↔ 7T &amp; Atlases</span></button>
+          <button class="qc-seg-btn active" data-domain="coreg">1. Co-registration <span class="qc-seg-tag">CT/MRI to MRI</span></button>
+          <button class="qc-seg-btn" data-domain="norm">2. Normalization <span class="qc-seg-tag">Native to 7T and atlases</span></button>
         </div>
         <div class="qc-top-actions">
-          <button class="qc-btn qc-btn-close" id="qc-close" title="Close Registration QC (Esc)">✕ Close</button>
+          <button class="qc-btn qc-btn-close" id="qc-close" title="Close Registration QC (Esc)"><svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>Close</button>
         </div>
       </div>
 
@@ -395,13 +394,13 @@ export function createQCInspector({
 
       <div class="qc-toolbar">
         <div class="qc-tool-group">
-          <span class="qc-tool-lbl">Compare Mode</span>
+          <span class="qc-tool-lbl">Compare</span>
           <div class="qc-pill-bar" id="qc-vis-modes">
-            <button class="qc-pill active" data-vis="wipe" title="Draggable split-screen curtain between Reference and Moving">Split Wipe</button>
+            <button class="qc-pill active" data-vis="wipe" title="Draggable split-screen curtain between Reference and Moving">Split wipe</button>
             <button class="qc-pill" data-vis="checker" title="Alternating checkerboard tiles to expose boundary shifts">Checkerboard</button>
-            <button class="qc-pill" data-vis="edges" title="Glowing dual-color Sobel edges (Cyan = Ref, Orange = Moving, White = Aligned)">Edge Contours</button>
-            <button class="qc-pill" data-vis="redcyan" title="Red-Cyan anaglyph fusion (aligned = neutral gray, deviation = color fringe)">Red-Cyan</button>
-            <button class="qc-pill" data-vis="blend" title="Alpha opacity blend with optional auto-flicker blink comparator">Blend / Flicker</button>
+            <button class="qc-pill" data-vis="edges" title="Two-color Sobel edges (Cyan = Ref, Orange = Moving, White = Aligned)">Edges</button>
+            <button class="qc-pill" data-vis="redcyan" title="Red-Cyan anaglyph fusion (aligned = neutral gray, deviation = color fringe)">Red-cyan</button>
+            <button class="qc-pill" data-vis="blend" title="Alpha opacity blend with optional auto-flicker blink comparator">Blend</button>
           </div>
         </div>
 
@@ -409,7 +408,7 @@ export function createQCInspector({
           <label class="qc-ctrl" id="qc-wipe-wrap"><span>Wipe</span><input type="range" id="qc-wipe" min="0" max="100" value="50"/><b id="qc-wipe-v">50%</b></label>
           <button class="qc-pill-sm" id="qc-wipe-orient" title="Toggle Vertical / Horizontal Split Wipe">Vert</button>
           <label class="qc-ctrl hidden" id="qc-grid-wrap"><span>Grid</span><input type="range" id="qc-grid" min="3" max="14" value="6"/><b id="qc-grid-v">6×6</b></label>
-          <label class="qc-ctrl hidden" id="qc-edge-wrap"><span>Edge Thr</span><input type="range" id="qc-edge-thr" min="15" max="110" value="38"/><b id="qc-edge-v">38</b></label>
+          <label class="qc-ctrl hidden" id="qc-edge-wrap"><span>Threshold</span><input type="range" id="qc-edge-thr" min="15" max="110" value="38"/><b id="qc-edge-v">38</b></label>
           <label class="qc-ctrl hidden" id="qc-alpha-wrap"><span>Opacity</span><input type="range" id="qc-alpha" min="0" max="100" value="50"/><b id="qc-alpha-v">50%</b></label>
           <button class="qc-pill-sm hidden" id="qc-flicker-btn" title="Auto-blink between Reference and Moving to spot sub-mm drift">Flicker: Off</button>
         </div>
@@ -423,8 +422,8 @@ export function createQCInspector({
           <button class="qc-pill-sm active" id="qc-tog-crosshair" title="Show synchronized MNI crosshairs">Crosshair</button>
           <button class="qc-pill-sm active" id="qc-tog-atlas" title="Overlay live 2D-sliced 3D cerebellar atlas ROI contours">Atlas ROIs</button>
           <button class="qc-pill-sm active" id="qc-tog-leads" title="Overlay reconstructed DBS electrode positions">Leads</button>
-          <button class="qc-pill-sm" id="qc-tog-warp" title="Overlay nonlinear warp displacement heatmap (mm)">Warp Map</button>
-          <button class="qc-pill-sm" id="qc-tog-caliper" title="Click two points on any slice to measure exact mm deviation">📏 Caliper (mm)</button>
+          <button class="qc-pill-sm" id="qc-tog-warp" title="Overlay nonlinear warp displacement heatmap (mm)">Warp map</button>
+          <button class="qc-pill-sm" id="qc-tog-caliper" title="Click two points on any slice to measure exact mm deviation">Caliper</button>
           <button class="qc-pill-sm hidden" id="qc-norm-src" title="Switch between Warped Pre-op MRI and Warped Post-op CT/MRI">Src: MRI</button>
         </div>
       </div>
@@ -437,7 +436,7 @@ export function createQCInspector({
             <span class="qc-pane-title">Axial <span class="qc-coord" id="qc-coord-ax">z = 0.0 mm</span></span>
             <div class="qc-pane-btns">
               <span class="qc-pane-metric" id="qc-m-ax"></span>
-              <button class="qc-pane-exp" data-exp="ax" title="Maximize / Restore Axial view">⤢</button>
+              <button class="qc-pane-exp" data-exp="ax" title="Maximize / Restore Axial view"><svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
             </div>
           </div>
           <div class="qc-canvas-wrap"><canvas id="qc-c-ax"></canvas></div>
@@ -449,7 +448,7 @@ export function createQCInspector({
             <span class="qc-pane-title">Coronal <span class="qc-coord" id="qc-coord-cor">y = 0.0 mm</span></span>
             <div class="qc-pane-btns">
               <span class="qc-pane-metric" id="qc-m-cor"></span>
-              <button class="qc-pane-exp" data-exp="cor" title="Maximize / Restore Coronal view">⤢</button>
+              <button class="qc-pane-exp" data-exp="cor" title="Maximize / Restore Coronal view"><svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
             </div>
           </div>
           <div class="qc-canvas-wrap"><canvas id="qc-c-cor"></canvas></div>
@@ -461,7 +460,7 @@ export function createQCInspector({
             <span class="qc-pane-title">Sagittal <span class="qc-coord" id="qc-coord-sag">x = 0.0 mm</span></span>
             <div class="qc-pane-btns">
               <span class="qc-pane-metric" id="qc-m-sag"></span>
-              <button class="qc-pane-exp" data-exp="sag" title="Maximize / Restore Sagittal view">⤢</button>
+              <button class="qc-pane-exp" data-exp="sag" title="Maximize / Restore Sagittal view"><svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
             </div>
           </div>
           <div class="qc-canvas-wrap"><canvas id="qc-c-sag"></canvas></div>
@@ -470,7 +469,7 @@ export function createQCInspector({
       </div>
 
       <div class="qc-footer" id="qc-footer">
-        <span><b>Tip:</b> Scroll mouse wheel on any view to scrub slices · Drag directly on slices to move crosshairs or slide the Split Wipe curtain · Use <b>Caliper (mm)</b> to measure exact landmark deviation.</span>
+        <span>Scroll to move through slices. Drag to move the crosshair or the split. Use the caliper to measure a deviation in mm.</span>
         <span id="qc-caliper-readout" class="qc-caliper-readout"></span>
       </div>
     </div>
@@ -898,15 +897,15 @@ export function createQCInspector({
     const primaryErr = tre3d != null ? tre3d : meanDev;
 
     // QC Status badge (highlighting clinical < 0.50 mm sub-millimetre target)
-    let statusCls = "qc-badge-pass", statusTxt = "PASS — <0.5mm Sub-Millimeter";
+    let statusCls = "qc-badge-pass", statusTxt = "Pass, under 0.5 mm";
     if (!validArr.length && tre3d == null) {
-      statusCls = "qc-badge-warn"; statusTxt = "NO DATA";
+      statusCls = "qc-badge-warn"; statusTxt = "No data";
     } else if (primaryErr > 2.5) {
-      statusCls = "qc-badge-fail"; statusTxt = "CHECK — Elevated Deviation";
+      statusCls = "qc-badge-fail"; statusTxt = "Check, high deviation";
     } else if (primaryErr > 1.5) {
-      statusCls = "qc-badge-warn"; statusTxt = "REVIEW — Moderate Shift";
+      statusCls = "qc-badge-warn"; statusTxt = "Review, moderate shift";
     } else if (primaryErr > 0.5) {
-      statusCls = "qc-badge-pass"; statusTxt = "PASS — Sub-1.5mm Alignment";
+      statusCls = "qc-badge-pass"; statusTxt = "Pass, under 1.5 mm";
     }
 
     const fmtMatPose = (mat, p) => {
@@ -928,12 +927,12 @@ export function createQCInspector({
       const xformStr = cr ? fmtMatPose(cr.mriToCtMat, cr.params) : "Loaded from session";
       const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
-        <div class="qc-stat"><span class="qc-stat-k">Co-Reg Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">3D Reg Error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">2D Slice Shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Alignment Score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Pipeline NMI</span><span class="qc-stat-v">${nmiStr}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Engine / Transform</span><span class="qc-stat-v qc-stat-sm">${engStr} · ${xformStr}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">3D error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">2D slice shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Alignment score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">NMI, before and after</span><span class="qc-stat-v">${nmiStr}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Engine and transform</span><span class="qc-stat-v qc-stat-sm">${engStr} · ${xformStr}</span></div>
       `;
     } else {
       const nr = patient.normRes;
@@ -942,41 +941,41 @@ export function createQCInspector({
       const warpStr = sm ? `Mean ${sm.meanSubcortexDispMm} mm · Max ${sm.maxDispMm} mm (${sm.gridSize}³)` : "12-DOF Sub-mm Affine";
       const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
-        <div class="qc-stat"><span class="qc-stat-k">Normalization Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">3D Norm Error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">2D Slice Shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Alignment Score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Pipeline NMI</span><span class="qc-stat-v">${nmiStr}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">Nonlinear Warp</span><span class="qc-stat-v qc-stat-sm">${warpStr}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">3D error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">2D slice shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Alignment score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">NMI, before and after</span><span class="qc-stat-v">${nmiStr}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">Nonlinear warp</span><span class="qc-stat-v qc-stat-sm">${warpStr}</span></div>
       `;
     }
 
     // Dynamic color legend
     let leg = "";
     if (vols.missingMsg) {
-      leg = `<span style="color:#fbbf24;font-weight:700;">⚠ ${vols.missingMsg}</span>`;
+      leg = `<span class="qc-legend-warn">${vols.missingMsg}</span>`;
     } else if (st.visMode === "wipe") {
-      leg = `<span><b style="color:#7dd3fc;">${st.wipeHorizontal ? "Top" : "Left"}:</b> ${vols.labelA}</span>
-             <span><b style="color:#fdba74;">${st.wipeHorizontal ? "Bottom" : "Right"}:</b> ${vols.labelB}</span>
-             <span><b style="color:#FA4616;">Divider:</b> Drag directly on any slice</span>`;
+      leg = `<span><b>${st.wipeHorizontal ? "Top" : "Left"}:</b> ${vols.labelA}</span>
+             <span><b>${st.wipeHorizontal ? "Bottom" : "Right"}:</b> ${vols.labelB}</span>
+             <span>Drag the divider on any slice</span>`;
     } else if (st.visMode === "checker") {
-      leg = `<span><b style="color:#7dd3fc;">Cool Tiles:</b> ${vols.labelA}</span>
-             <span><b style="color:#fdba74;">Warm Tiles:</b> ${vols.labelB}</span>
-             <span>Continuous anatomy across tile seams = accurate alignment</span>`;
+      leg = `<span><i class="fdbs-key" style="background:#7dd3fc"></i><b>Cool tiles</b> ${vols.labelA}</span>
+             <span><i class="fdbs-key" style="background:#fdba74"></i><b>Warm tiles</b> ${vols.labelB}</span>
+             <span>Aligned scans show continuous anatomy across tiles</span>`;
     } else if (st.visMode === "edges") {
-      leg = `<span><b style="color:#22d3ee;">■ Cyan Edges:</b> ${vols.labelA}</span>
-             <span><b style="color:#fb923c;">■ Orange Edges:</b> ${vols.labelB}</span>
-             <span><b style="color:#ffffff;">■ White Overlap:</b> Exact Boundary Alignment</span>`;
+      leg = `<span><i class="fdbs-key" style="background:#22d3ee"></i><b>Cyan edges</b> ${vols.labelA}</span>
+             <span><i class="fdbs-key" style="background:#fb923c"></i><b>Orange edges</b> ${vols.labelB}</span>
+             <span><i class="fdbs-key" style="background:#ffffff"></i><b>White overlap</b> aligned boundary</span>`;
     } else if (st.visMode === "redcyan") {
-      leg = `<span><b style="color:#22d3ee;">■ Cyan:</b> ${vols.labelA}</span>
-             <span><b style="color:#f87171;">■ Red:</b> ${vols.labelB}</span>
-             <span><b style="color:#e2e8f0;">■ Neutral Gray/White:</b> Aligned (Zero Shift)</span>`;
+      leg = `<span><i class="fdbs-key" style="background:#22d3ee"></i><b>Cyan</b> ${vols.labelA}</span>
+             <span><i class="fdbs-key" style="background:#f87171"></i><b>Red</b> ${vols.labelB}</span>
+             <span><i class="fdbs-key" style="background:#e2e8f0"></i><b>Neutral gray/white</b> aligned</span>`;
     } else {
-      leg = `<span><b>Alpha Blend:</b> ${100 - st.alphaPct}% ${vols.labelA} + ${st.alphaPct}% ${vols.labelB}</span>
-             ${st.flickerOn ? `<span style="color:#4ade80;font-weight:700;">● Auto-Flicker Active (${st.flickerPhase % 2 === 0 ? vols.labelA : vols.labelB})</span>` : ""}`;
+      leg = `<span><b>Blend</b> ${100 - st.alphaPct}% ${vols.labelA} + ${st.alphaPct}% ${vols.labelB}</span>
+             ${st.flickerOn ? `<span>Flicker on, showing (${st.flickerPhase % 2 === 0 ? vols.labelA : vols.labelB})</span>` : ""}`;
     }
     if (st.domain === "norm" && st.showAtlas) {
-      leg += `<span style="margin-left:auto;color:#93c5fd;"><b>Atlas Outlines:</b> Live 2D slice of active 3D ROIs</span>`;
+      leg += `<span style="margin-left:auto;">Outlines show the visible atlas structures</span>`;
     }
     if (st.domain === "norm" && st.showWarp) {
       const maxW = (patient.normRes?.synthStats?.maxDispMm || 6.0).toFixed(1);
@@ -1116,7 +1115,7 @@ export function createQCInspector({
       renderAll();
     } else {
       st.flickerOn = true;
-      els.flickerBtn.textContent = "Flicker: ON";
+      els.flickerBtn.textContent = "Flicker: On";
       els.flickerBtn.classList.add("active");
       st.flickerTimer = setInterval(() => {
         st.flickerPhase++;
@@ -1230,13 +1229,13 @@ export function createQCInspector({
       if (st.caliperMode) {
         if (st.caliper.plane !== planeType || !st.caliper.p1 || st.caliper.p2) {
           st.caliper = { plane: planeType, p1: { u: pt.u, v: pt.v }, p2: null };
-          els.caliperReadout.textContent = "Caliper: Click second landmark to measure deviation (mm)...";
+          els.caliperReadout.textContent = "Click a second landmark to measure";
         } else {
           st.caliper.p2 = { u: pt.u, v: pt.v };
           const du = (st.caliper.p2.u - st.caliper.p1.u) * pt.m.spU;
           const dv = (st.caliper.p1.v - st.caliper.p2.v) * pt.m.spV;
           const dist = Math.hypot(du, dv);
-          els.caliperReadout.textContent = `Measured Deviation: ${dist.toFixed(2)} mm (Δu=${du.toFixed(2)} mm, Δv=${dv.toFixed(2)} mm)`;
+          els.caliperReadout.textContent = `Deviation ${dist.toFixed(2)} mm (Δu=${du.toFixed(2)} mm, Δv=${dv.toFixed(2)} mm)`;
         }
         renderAll();
         return;

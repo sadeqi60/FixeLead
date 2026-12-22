@@ -351,27 +351,22 @@ function render({ model, el }) {
   root.innerHTML = `
     <div class="fdbs-header">
       <div class="fdbs-brand">
-        <div class="fdbs-icon-wrap" title="FixelDBS · All-in-One Multi-Atlas DBS Studio">
-          <svg class="fdbs-icon-svg" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M10.5 25.5C6.8 24.5 4.8 21.1 5.3 17.2C5.6 14.5 7.2 12.6 8.2 10.6C9.5 8 12.6 6.2 16.5 6.2C20.9 6.2 24.4 8.2 26 11.4C28.4 13.1 29.3 16.4 28.4 19.6C27.5 22.8 24.8 25.2 21.6 25.6" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round" opacity="0.88"/>
-            <line x1="23.5" y1="5.5" x2="17" y2="18" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round"/>
-            <circle class="fdbs-pulse-ring-1" cx="17" cy="18" r="5.5" stroke="#FA4616" stroke-width="1.6"/>
-            <circle class="fdbs-pulse-ring-2" cx="17" cy="18" r="5.5" stroke="#60a5fa" stroke-width="1.3"/>
-            <circle class="fdbs-core-dot" cx="17" cy="18" r="2.8" fill="#FA4616"/>
-            <circle cx="17" cy="18" r="1.2" fill="#ffffff"/>
-          </svg>
-        </div>
+        <svg class="fdbs-icon-svg" viewBox="0 0 34 34" fill="none" stroke-linecap="round" aria-hidden="true">
+          <path d="M10.5 25.5C6.8 24.5 4.8 21.1 5.3 17.2C5.6 14.5 7.2 12.6 8.2 10.6C9.5 8 12.6 6.2 16.5 6.2C20.9 6.2 24.4 8.2 26 11.4C28.4 13.1 29.3 16.4 28.4 19.6C27.5 22.8 24.8 25.2 21.6 25.6" stroke="currentColor" stroke-width="2"/>
+          <line x1="23.5" y1="3.5" x2="17" y2="18" stroke="currentColor" stroke-width="2.4"/>
+          <circle cx="17" cy="18" r="3.4" fill="#FA4616"/>
+        </svg>
         <div>
           <div class="fdbs-title">Fixelead</div>
         </div>
       </div>
       <div class="fdbs-toolbar">
         <div id="fdbs-preset-host"></div>
-        <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T Slices</button>
+        <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T slices</button>
         <button class="fdbs-btn fdbs-btn-qc" id="fdbs-open-qc" title="Open Fixelead Registration QC">Registration QC</button>
-        <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Toggle Dynamic Neural Signal Effects">Signal FX</button>
+        <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Show or hide moving signals along the tracts">Signal effects</button>
         <div class="fdbs-export-wrap" id="fdbs-export-wrap">
-          <button class="fdbs-btn" id="fdbs-export-trigger" title="Export Atlas SVG, Scene PNG, QC SVG, CSV, JSON, Full PDF, or ZIP">Export ▾</button>
+          <button class="fdbs-btn fdbs-caret" id="fdbs-export-trigger" title="Export Atlas SVG, Scene PNG, QC SVG, CSV, JSON, Full PDF, or ZIP">Export</button>
           <div class="fdbs-export-menu" id="fdbs-export-menu">
             <button class="fdbs-export-item" id="fdbs-export-svg"><span>Atlas SVG</span><span class="fdbs-export-tag">Vector</span></button>
             <button class="fdbs-export-item" id="fdbs-export-png"><span>Scene PNG</span><span class="fdbs-export-tag">Image</span></button>
@@ -379,22 +374,23 @@ function render({ model, el }) {
             <button class="fdbs-export-item" id="fdbs-export-csv"><span>Data + QC CSV</span><span class="fdbs-export-tag">Table</span></button>
             <button class="fdbs-export-item" id="fdbs-export-json"><span>Data + QC JSON</span><span class="fdbs-export-tag">Raw</span></button>
             <button class="fdbs-export-item" id="fdbs-export-pdf"><span>Full PDF</span><span class="fdbs-export-tag">Report</span></button>
-            <button class="fdbs-export-item" id="fdbs-export-zip"><span>ZIP of All</span><span class="fdbs-export-tag">Bundle</span></button>
-            <button class="fdbs-export-item" id="fdbs-save-session" style="border-top:1px solid var(--border);margin-top:3px;padding-top:7px;"><span>Save Session</span><span class="fdbs-export-tag">.json</span></button>
-            <button class="fdbs-export-item" id="fdbs-load-session"><span>Load Session</span><span class="fdbs-export-tag">Restore</span></button>
+            <button class="fdbs-export-item" id="fdbs-export-zip"><span>ZIP of all files</span><span class="fdbs-export-tag">Bundle</span></button>
+            <div class="fdbs-export-sep"></div>
+            <button class="fdbs-export-item" id="fdbs-save-session"><span>Save session</span><span class="fdbs-export-tag">.json</span></button>
+            <button class="fdbs-export-item" id="fdbs-load-session"><span>Load session</span><span class="fdbs-export-tag">Restore</span></button>
             <input type="file" id="fdbs-session-file" accept=".json,.fixelsession,.session,application/json" style="display:none;"/>
           </div>
         </div>
         <button class="fdbs-btn" id="fdbs-clear-app" title="Clear patient data, annotations & reset view">Clear</button>
-        <button class="fdbs-btn" id="fdbs-theme" title="Toggle University of Florida Dark / Light Theme">☀ / ☾</button>
+        <button class="fdbs-btn" id="fdbs-theme" title="Switch between dark and light theme" aria-label="Switch between dark and light theme"><svg class="fdbs-i fdbs-i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg><svg class="fdbs-i fdbs-i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
       </div>
     </div>
     <div class="fdbs-main">
       <div class="fdbs-stage-col">
         <div class="fdbs-viewport" id="fdbs-viewport">
           <div class="fdbs-hud-dock" id="fdbs-hud-dock">
-            <button class="fdbs-pill-trigger" id="fdbs-hud-trigger" title="Hover or click to expand View & Lead Tools">
-              <span class="fdbs-pill-dot"></span> View &amp; Tools
+            <button class="fdbs-pill-trigger" id="fdbs-hud-trigger" title="Hover or click to show view and lead tools">
+              View and tools
             </button>
             <div class="fdbs-hud-panel" id="fdbs-hud-panel">
               <button class="fdbs-hud-chip" data-cam="ant">Ant</button>
@@ -402,15 +398,15 @@ function render({ model, el }) {
               <button class="fdbs-hud-chip" data-cam="left">Left</button>
               <button class="fdbs-hud-chip" data-cam="right">Right</button>
               <button class="fdbs-hud-chip" data-cam="sup">Sup</button>
-              <button class="fdbs-hud-chip" data-cam="focus">Focus Lead</button>
+              <button class="fdbs-hud-chip" data-cam="focus">Focus lead</button>
               <span class="fdbs-hud-sep"></span>
               <button class="fdbs-hud-chip" id="fdbs-3d-ax">3D Ax</button>
               <button class="fdbs-hud-chip" id="fdbs-3d-cor">3D Cor</button>
               <button class="fdbs-hud-chip" id="fdbs-3d-sag">3D Sag</button>
               <span class="fdbs-hud-sep"></span>
-              <button class="fdbs-hud-chip active" id="fdbs-brain-toggle" title="Toggle Translucent Whole-Brain Surface">Brain Shell</button>
-              <button class="fdbs-hud-chip" id="fdbs-annotate-mode" title="Click any nucleus or lead (or Alt+Click) to add a glassy editable annotation">Annotate</button>
-              <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Click a lead to show Tip & Entry trajectory handles">Adjust Lead</button>
+              <button class="fdbs-hud-chip active" id="fdbs-brain-toggle" title="Toggle Translucent Whole-Brain Surface">Brain shell</button>
+              <button class="fdbs-hud-chip" id="fdbs-annotate-mode" title="Click any nucleus or lead (or Alt+Click) to add an editable annotation">Annotate</button>
+              <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Click a lead to show Tip & Entry trajectory handles">Adjust lead</button>
             </div>
           </div>
 
@@ -419,26 +415,26 @@ function render({ model, el }) {
           </div>
 
           <div class="fdbs-gizmo-bar" id="fdbs-gizmo-bar">
-            <span id="fdbs-gizmo-label" style="font-size:13px;font-weight:700;padding:0 6px;">Lead</span>
-            <span style="font-size:12px;color:var(--muted);padding:0 4px;">Drag 🟠 Tip/Shaft to move · 🔵 Top sphere to tilt</span>
+            <span id="fdbs-gizmo-label">Lead</span>
+            <span class="fdbs-note"><i class="fdbs-dot" style="background:#FA4616"></i>Drag tip or shaft to move <i class="fdbs-dot" style="background:#38bdf8"></i>Drag top sphere to tilt</span>
             <span class="fdbs-hud-sep"></span>
-            <button class="fdbs-hud-chip" id="fdbs-spin-ccw" title="Spin directional contacts -15°">⟲ −15°</button>
-            <button class="fdbs-hud-chip" id="fdbs-spin-cw" title="Spin directional contacts +15°">⟳ +15°</button>
+            <button class="fdbs-hud-chip" id="fdbs-spin-ccw" title="Spin directional contacts -15°">−15°</button>
+            <button class="fdbs-hud-chip" id="fdbs-spin-cw" title="Spin directional contacts +15°">+15°</button>
             <button class="fdbs-hud-chip" id="fdbs-gz-done" title="Shortcut: Esc">Done</button>
           </div>
 
-          <div class="fdbs-hud-stats" id="fdbs-stats">Initializing WebGL...</div>
+          <div class="fdbs-hud-stats" id="fdbs-stats">Starting 3D view</div>
           <div class="fdbs-tooltip" id="fdbs-tooltip"></div>
           <div class="fdbs-tooltip" id="fdbs-contact-ctx" style="pointer-events:auto;z-index:65;min-width:250px;max-width:340px;"></div>
 
           <div class="fdbs-drawer-wrap" id="fdbs-drawer-wrap">
             <button class="fdbs-drawer-launcher" id="fdbs-drawer-launcher" title="Hover or click to open Controls">
-              <span class="fdbs-pill-dot"></span> Controls
+              Controls
             </button>
             <div class="fdbs-sidebar" id="fdbs-sidebar">
               <div class="fdbs-drawer-head">
-                <span>FixelDBS · Inspector</span>
-                <button class="fdbs-btn" id="fdbs-pin-drawer" style="padding:3px 10px;font-size:12px;">Pin</button>
+                <span>Inspector</span>
+                <button class="fdbs-btn fdbs-btn-sm" id="fdbs-pin-drawer">Pin</button>
               </div>
               <div class="fdbs-tabs">
                 <button class="fdbs-tab active" data-tab="patient">Patient</button>
@@ -453,9 +449,9 @@ function render({ model, el }) {
         </div>
 
         <div class="fdbs-slices-strip hidden" id="fdbs-slices-strip">
-          <div class="fdbs-slice-card"><canvas id="fdbs-c-ax"></canvas><div class="fdbs-slice-label" id="fdbs-l-ax">AXIAL z</div></div>
-          <div class="fdbs-slice-card"><canvas id="fdbs-c-cor"></canvas><div class="fdbs-slice-label" id="fdbs-l-cor">CORONAL y</div></div>
-          <div class="fdbs-slice-card"><canvas id="fdbs-c-sag"></canvas><div class="fdbs-slice-label" id="fdbs-l-sag">SAGITTAL x</div></div>
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-ax"></canvas><div class="fdbs-slice-label" id="fdbs-l-ax">Axial z</div></div>
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-cor"></canvas><div class="fdbs-slice-label" id="fdbs-l-cor">Coronal y</div></div>
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-sag"></canvas><div class="fdbs-slice-label" id="fdbs-l-sag">Sagittal x</div></div>
         </div>
       </div>
     </div>
@@ -549,9 +545,9 @@ function render({ model, el }) {
     const curOpt = options.find((o) => o.value === value) || options[0];
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "fdbs-btn fdbs-gs-trigger";
+    btn.className = "fdbs-btn fdbs-gs-trigger fdbs-caret";
     btn.style.width = width !== "auto" ? "100%" : "auto";
-    btn.innerHTML = `<span class="fdbs-gs-label">${curOpt ? curOpt.label : ""}</span><span style="flex-shrink:0;">▾</span>`;
+    btn.innerHTML = `<span class="fdbs-gs-label">${curOpt ? curOpt.label : ""}</span>`;
 
     const menu = document.createElement("div");
     menu.className = "fdbs-export-menu";
@@ -566,7 +562,7 @@ function render({ model, el }) {
         const item = document.createElement("button");
         item.type = "button";
         item.className = `fdbs-export-item ${opt.value === currentValue ? "selected" : ""}`;
-        item.innerHTML = `<span>${opt.label}</span>${opt.value === currentValue ? '<span class="fdbs-export-tag">✓</span>' : ""}`;
+        item.innerHTML = `<span>${opt.label}</span>${opt.value === currentValue ? '<svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>' : ""}`;
         item.addEventListener("click", (e) => {
           e.stopPropagation();
           currentValue = opt.value;
@@ -715,14 +711,13 @@ function render({ model, el }) {
 
     const card = document.createElement("div");
     card.className = "fdbs-ann-card";
-    card.style.background = hexToRgba(ann.color, 0.24);
-    card.style.border = `1.5px solid ${ann.color}`;
+    card.style.border = `1px solid ${ann.color}`;
     card.innerHTML = `
       <div class="fdbs-ann-controls">
-        <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;">
-          <span class="fdbs-dot" style="background:${ann.color};width:8px;height:8px;"></span> Drag / Edit
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <span class="fdbs-dot" style="background:${ann.color};"></span> Drag or edit
         </span>
-        <span style="display:inline-flex;gap:3px;">
+        <span style="display:inline-flex;gap:4px;">
           <button class="fdbs-ann-mini-btn" data-act="sm" title="Decrease font size">A−</button>
           <button class="fdbs-ann-mini-btn" data-act="lg" title="Increase font size">A+</button>
           <button class="fdbs-ann-mini-btn" data-act="del" title="Remove annotation">×</button>
@@ -1613,9 +1608,9 @@ function render({ model, el }) {
     draw2D(cCor, mriNx, mriNz, planeCor.buf, ix, iz, "cor");
     draw2D(cSag, mriNy, mriNz, planeSag.buf, iy, iz, "sag");
 
-    lAx.innerHTML = `AXIAL <span class="fdbs-math">z = ${slicePos.z.toFixed(1)}</span> mm`;
-    lCor.innerHTML = `CORONAL <span class="fdbs-math">y = ${slicePos.y.toFixed(1)}</span> mm`;
-    lSag.innerHTML = `SAGITTAL <span class="fdbs-math">x = ${slicePos.x.toFixed(1)}</span> mm`;
+    lAx.innerHTML = `Axial <span class="fdbs-math">z = ${slicePos.z.toFixed(1)} mm</span>`;
+    lCor.innerHTML = `Coronal <span class="fdbs-math">y = ${slicePos.y.toFixed(1)} mm</span>`;
+    lSag.innerHTML = `Sagittal <span class="fdbs-math">x = ${slicePos.x.toFixed(1)} mm</span>`;
   }
 
   function getActiveLeadCentroid(lead) {
@@ -1913,8 +1908,8 @@ function render({ model, el }) {
     const activeLead = leads[activeLeadIdx];
     const ac = activeLead ? getActiveLeadCentroid(activeLead) : [0, 0, 0];
     statsEl.innerHTML =
-      `<span class="fdbs-math"><b>p</b><sub>MNI</sub> = (${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)})</span> mm &nbsp;|&nbsp; ` +
-      `<b>${overlaps.length}</b> nuclei &nbsp;|&nbsp; <b>${tractHits.length}</b> tracts &nbsp;|&nbsp; <span class="fdbs-math">Δt = ${dt}</span> ms`;
+      `<span><i>MNI</i> ${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)} mm</span>` +
+      `<span>${overlaps.length} <i>nuclei</i></span><span>${tractHits.length} <i>tracts</i></span><span>${dt} <i>ms</i></span>`;
 
     if (syncToPython) {
       clearTimeout(syncTimer);
@@ -1998,37 +1993,37 @@ function render({ model, el }) {
       upCard.className = "fdbs-card";
       upCard.innerHTML = `
         <div class="fdbs-card-title">
-          <span>Native MRI / CT Pipeline</span>
-          <span class="fdbs-status-pill">${hasWebGPU ? "WebGPU Ready" : "WASM/JS Ready"}</span>
+          <span>Patient scans</span>
+          <span class="fdbs-status-pill">${hasWebGPU ? "WebGPU" : "WASM/JS"}</span>
         </div>
-        <div style="font-size:12.5px;color:var(--muted);">100% client-side in browser RAM — zero patient files ever leave your computer.</div>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn active" id="p-demo-ct" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op CT</button>
-          <button class="fdbs-btn" id="p-demo-mri" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op MRI</button>
+        <div class="fdbs-note">Everything runs in this browser. Patient files never leave your computer.</div>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn" id="p-demo-ct" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: post-op CT</button>
+          <button class="fdbs-btn" id="p-demo-mri" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: post-op MRI</button>
         </div>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn" id="p-save-session" style="flex:1;" title="Save full session (leads, registration, slices, orientation, annotations, view) to JSON">Save Session</button>
-          <button class="fdbs-btn" id="p-load-session" style="flex:1;" title="Restore a previously saved session file">Load Session</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn" id="p-save-session" style="flex:1;" title="Save full session (leads, registration, slices, orientation, annotations, view) to JSON">Save session</button>
+          <button class="fdbs-btn" id="p-load-session" style="flex:1;" title="Restore a previously saved session file">Load session</button>
         </div>
         <div class="fdbs-file-box">
-          <label><b>1. Native Pre-op MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : (patient.savedMriName ? `<span style="color:#93c5fd;">${patient.savedMriName} (session)</span>` : "<i>none</i>")}</label>
-          <div class="fdbs-row" style="gap:6px;">
+          <label><b>1. Pre-op MRI</b> <span class="fdbs-note">NIfTI, DICOM, ZIP, NRRD, MGZ</span><br/>${patient.mriVol ? `<span style="color:var(--ok);">${patient.mriVol.name}</span>` : (patient.savedMriName ? `<span style="color:var(--muted);">${patient.savedMriName} (session)</span>` : `<span class="fdbs-note">No scan loaded</span>`)}</label>
+          <div class="fdbs-row" style="gap:8px;">
             <input type="file" id="p-mri-file" multiple style="flex:1;min-width:0;"/>
-            <button class="fdbs-btn" id="p-mri-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
+            <button class="fdbs-btn fdbs-btn-sm" id="p-mri-dir-btn" title="Select a folder of DICOM slices">DICOM folder</button>
             <input type="file" id="p-mri-dir" webkitdirectory directory multiple style="display:none;"/>
           </div>
         </div>
         <div class="fdbs-file-box">
-          <label><b>2. Native Post-op CT/MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : (patient.savedCtName ? `<span style="color:#93c5fd;">${patient.savedCtName} (session)</span>` : "<i>none</i>")}</label>
-          <div class="fdbs-row" style="gap:6px;">
+          <label><b>2. Post-op CT or MRI</b> <span class="fdbs-note">NIfTI, DICOM, ZIP, NRRD, MGZ</span><br/>${patient.ctVol ? `<span style="color:var(--ok);">${patient.ctVol.name}</span>` : (patient.savedCtName ? `<span style="color:var(--muted);">${patient.savedCtName} (session)</span>` : `<span class="fdbs-note">No scan loaded</span>`)}</label>
+          <div class="fdbs-row" style="gap:8px;">
             <input type="file" id="p-ct-file" multiple style="flex:1;min-width:0;"/>
-            <button class="fdbs-btn" id="p-ct-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
+            <button class="fdbs-btn fdbs-btn-sm" id="p-ct-dir-btn" title="Select a folder of DICOM slices">DICOM folder</button>
             <input type="file" id="p-ct-dir" webkitdirectory directory multiple style="display:none;"/>
           </div>
         </div>
         ${patient.normEngine === "synthmorph_custom" ? `
         <div class="fdbs-file-box">
-          <label><b>Custom SynthMorph FP16</b> (.onnx): ${patient.onnxModelName ? `<span style="color:#4ade80;">${patient.onnxModelName}</span>` : "<i>select .onnx file</i>"}</label>
+          <label><b>Custom SynthMorph FP16</b> (.onnx): ${patient.onnxModelName ? `<span style="color:var(--ok);">${patient.onnxModelName}</span>` : `<span class="fdbs-note">Select an .onnx file</span>`}</label>
           <input type="file" id="p-onnx-file" accept=".onnx"/>
         </div>` : ""}
       `;
@@ -2038,36 +2033,36 @@ function render({ model, el }) {
       const runCard = document.createElement("div");
       runCard.className = "fdbs-card";
       runCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Co-Registration, Normalization &amp; Lead Fit</span></div>
+        <div class="fdbs-card-title"><span>Registration and lead fit</span></div>
         <div class="fdbs-row" style="flex-wrap:nowrap;">
-          <span style="white-space:nowrap;flex-shrink:0;">Post-op Type</span>
+          <span style="white-space:nowrap;flex-shrink:0;">Post-op type</span>
           <div id="p-post-mod-host" style="flex:1;min-width:0;max-width:240px;"></div>
         </div>
         <div class="fdbs-row" style="flex-wrap:nowrap;">
-          <span style="white-space:nowrap;flex-shrink:0;">Co-Reg Engine</span>
+          <span style="white-space:nowrap;flex-shrink:0;">Co-registration</span>
           <div id="p-coreg-eng-host" style="flex:1;min-width:0;max-width:240px;"></div>
         </div>
         <div class="fdbs-row" style="flex-wrap:nowrap;">
-          <span style="white-space:nowrap;flex-shrink:0;">Norm Engine</span>
+          <span style="white-space:nowrap;flex-shrink:0;">Normalization</span>
           <div id="p-norm-eng-host" style="flex:1;min-width:0;max-width:240px;"></div>
         </div>
-        <div style="font-size:11.5px;color:var(--muted);line-height:1.35;">
+        <div class="fdbs-note">
           ${patient.normEngine === "synthmorph_builtin"
             ? (patient.builtinOnnxBuffer
-                ? `<span style="color:#4ade80;">●</span> Built-in SynthMorph v3 FP16 cached in RAM (50.7 MB) — nonlinear diffeomorphic warp.`
+                ? `Built-in SynthMorph v3 FP16 cached in RAM (50.7 MB) — nonlinear diffeomorphic warp.`
                 : `Built-in Harvard Martinos SynthMorph v3 FP16 (50.7 MB) lazy-loads once on Run &amp; caches locally.`)
             : patient.normEngine === "fireants"
-              ? `<span style="color:#4ade80;">●</span> FireANTs — Riemannian Adam optimization on Diff(Ω) in WebGPU / WASM.`
+              ? `FireANTs — Riemannian Adam optimization on Diff(Ω) in WebGPU / WASM.`
               : patient.normEngine === "ants_syn"
-                ? `<span style="color:#4ade80;">●</span> ANTs SyN — multi-resolution symmetric diffeomorphic LNCC registration.`
+                ? `ANTs SyN — multi-resolution symmetric diffeomorphic LNCC registration.`
                 : patient.normEngine === "elastix"
-                  ? `<span style="color:#4ade80;">●</span> Elastix — Cubic B-Spline FFD + Adaptive Stochastic Gradient Descent (ASGD).`
+                  ? `Elastix — Cubic B-Spline FFD + Adaptive Stochastic Gradient Descent (ASGD).`
                   : patient.normEngine === "unigradicon"
-                    ? `<span style="color:#4ade80;">●</span> uniGradICON — bidirectional GradICON inverse-consistency optimization.`
+                    ? `uniGradICON — bidirectional GradICON inverse-consistency optimization.`
                     : patient.normEngine === "cerebnet"
-                      ? `<span style="color:#4ade80;">●</span> CerebNet (FastSurfer Sub-Seg) — dual-channel intensity + Soft-Dice warp.`
+                      ? `CerebNet (FastSurfer Sub-Seg) — dual-channel intensity + Soft-Dice warp.`
                       : patient.normEngine === "acapulco"
-                        ? `<span style="color:#4ade80;">●</span> ACAPULCO — lobule-constrained diffeomorphic optimization.`
+                        ? `ACAPULCO — lobule-constrained diffeomorphic optimization.`
                         : patient.normEngine === "affine12"
                           ? `Fast 3-stage 12-DOF subcortical NMI affine (~0.1 s, zero extra download).`
                           : `Upload any custom SynthMorph FP16 <code>.onnx</code> above to run in WebGPU/WASM.`}
@@ -2076,69 +2071,69 @@ function render({ model, el }) {
         ${isCT
           ? `<div class="fdbs-slider-row"><span>CT Metal HU</span><input type="range" id="p-hu" min="1000" max="${(patient.ctVol?.max || 0) > 4500 ? 12000 : 3000}" step="${(patient.ctVol?.max || 0) > 4500 ? 100 : 50}" value="${patient.huThreshold}"/><span class="fdbs-val" id="p-hu-v">${patient.huThreshold}</span></div>`
           : `<div class="fdbs-slider-row"><span>MRI Void</span><input type="range" id="p-void" min="0.08" max="0.50" step="0.02" value="${patient.mriVoidCutoff}"/><span class="fdbs-val" id="p-void-v">${patient.mriVoidCutoff.toFixed(2)}</span></div>`}
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn active" id="p-run-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""}>${patient.busy ? `<span class="fdbs-spinner-sm"></span>Running…` : `Run Full Pipeline`}</button>
-          <button class="fdbs-btn" id="p-fit-ct" ${patient.busy || !patient.ctVol ? "disabled" : ""}>Auto-Fit Leads</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn primary" id="p-run-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""}>${patient.busy ? `<span class="fdbs-spinner-sm"></span>Running…` : `Run full pipeline`}</button>
+          <button class="fdbs-btn" id="p-fit-ct" ${patient.busy || !patient.ctVol ? "disabled" : ""}>Auto-fit leads</button>
         </div>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn" id="p-compare-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""} title="Benchmark all Co-Registration &amp; Normalization engines">Compare All Engines</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn" id="p-compare-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""} title="Benchmark all Co-Registration &amp; Normalization engines">Compare all engines</button>
         </div>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn fdbs-btn-qc" id="p-qc-coreg" style="flex:1;white-space:nowrap;" title="Interactive Co-Registration QC (Post-op CT/MRI vs Pre-op MRI)">Co-Reg QC</button>
-          <button class="fdbs-btn fdbs-btn-qc" id="p-qc-norm" style="flex:1;white-space:nowrap;" title="Interactive Normalization QC (Warped Native MRI/CT vs MNI 7T Template &amp; Atlases)">Norm QC</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn fdbs-btn-qc" id="p-qc-coreg" style="flex:1;white-space:nowrap;" title="Interactive Co-Registration QC (Post-op CT/MRI vs Pre-op MRI)">Co-registration QC</button>
+          <button class="fdbs-btn fdbs-btn-qc" id="p-qc-norm" style="flex:1;white-space:nowrap;" title="Interactive Normalization QC (Warped Native MRI/CT vs MNI 7T Template &amp; Atlases)">Normalization QC</button>
         </div>
         ${patient.busy ? `<div class="fdbs-busy-banner" id="p-busy-banner"><span class="fdbs-spinner"></span><span id="p-busy-text">${patient.statusLog}</span></div>` : ""}
         <div class="fdbs-log" id="p-log" ${patient.busy ? `style="display:none;"` : ""}>${patient.statusLog}</div>
         ${(patient.compareCoregResults?.length || patient.compareResults?.length) ? `
-        <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;font-size:10.5px;">
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
           ${patient.compareCoregResults?.length && patient.compareResults?.length ? `
-            <button class="fdbs-btn active" id="p-apply-best-pair" style="width:100%;font-size:11px;">Apply Recommended Pair (${patient.compareCoregResults[0].label} + ${patient.compareResults[0].label})</button>
+            <button class="fdbs-btn" id="p-apply-best-pair" style="width:100%;height:auto;min-height:32px;white-space:normal;">Apply recommended pair (${patient.compareCoregResults[0].label} + ${patient.compareResults[0].label})</button>
           ` : ""}
           ${patient.compareCoregResults?.length ? `
-          <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel-alt);">
-            <div style="padding:5px 8px;background:var(--tabs-bg);font-weight:700;display:flex;justify-content:space-between;white-space:nowrap;">
-              <span>1. Co-Registration (${patient.postopModality.toUpperCase()} → MRI)</span>
-              <span style="color:#38bdf8;font-size:10px;">Ranked by NMI</span>
+          <div class="fdbs-cmp">
+            <div class="fdbs-cmp-head">
+              <span>1. Co-registration (${patient.postopModality.toUpperCase()} → MRI)</span>
+              <span>Ranked by NMI</span>
             </div>
-            <table style="width:100%;border-collapse:collapse;text-align:right;">
-              <thead><tr style="color:var(--muted);border-bottom:1px solid var(--border);">
-                <th style="text-align:left;padding:3px 6px;white-space:nowrap;">Engine</th>
-                <th style="padding:3px 4px;white-space:nowrap;">Err</th>
-                <th style="padding:3px 4px;white-space:nowrap;">NMI</th>
-                <th style="padding:3px 6px;white-space:nowrap;">ms</th>
+            <table>
+              <thead><tr>
+                <th>Engine</th>
+                <th>Err</th>
+                <th>NMI</th>
+                <th>ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareCoregResults.map((row, idx) => `
-                  <tr data-cmp-coreg="${row.id}" style="cursor:pointer;border-top:1px solid rgba(148,163,184,0.12);${idx === 0 ? "background:rgba(56,189,248,0.18);font-weight:700;color:#7dd3fc;" : ""}">
-                    <td style="text-align:left;padding:3px 6px;white-space:nowrap;">${row.label}</td>
-                    <td style="padding:3px 4px;color:${(row.treMm ?? 1) < 0.5 ? "#4ade80" : "#fbbf24"};">${row.treMm != null ? `${row.treMm.toFixed(2)}mm` : "—"}</td>
-                    <td style="padding:3px 4px;">${row.nmiAfter.toFixed(3)}</td>
-                    <td style="padding:3px 6px;">${row.elapsedMs}</td>
+                  <tr data-cmp-coreg="${row.id}" class="${idx === 0 ? "best" : ""}">
+                    <td>${row.label}</td>
+                    <td class="${(row.treMm ?? 1) < 0.5 ? "good" : "mid"}">${row.treMm != null ? `${row.treMm.toFixed(2)} mm` : "—"}</td>
+                    <td>${row.nmiAfter.toFixed(3)}</td>
+                    <td>${row.elapsedMs}</td>
                   </tr>
                 `).join("")}
               </tbody>
             </table>
           </div>` : ""}
           ${patient.compareResults?.length ? `
-          <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel-alt);">
-            <div style="padding:5px 8px;background:var(--tabs-bg);font-weight:700;display:flex;justify-content:space-between;white-space:nowrap;">
+          <div class="fdbs-cmp">
+            <div class="fdbs-cmp-head">
               <span>2. Normalization (MRI → MNI)</span>
-              <span style="color:#4ade80;font-size:10px;">Ranked by Sub ROI</span>
+              <span>Ranked by Sub ROI</span>
             </div>
-            <table style="width:100%;border-collapse:collapse;text-align:right;">
-              <thead><tr style="color:var(--muted);border-bottom:1px solid var(--border);">
-                <th style="text-align:left;padding:3px 6px;white-space:nowrap;">Engine</th>
-                <th style="padding:3px 4px;white-space:nowrap;">Err</th>
-                <th style="padding:3px 4px;white-space:nowrap;">NMI</th>
-                <th style="padding:3px 6px;white-space:nowrap;">ms</th>
+            <table>
+              <thead><tr>
+                <th>Engine</th>
+                <th>Err</th>
+                <th>NMI</th>
+                <th>ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareResults.map((row, idx) => `
-                  <tr data-cmp-norm="${row.id}" style="cursor:pointer;border-top:1px solid rgba(148,163,184,0.12);${idx === 0 ? "background:rgba(74,222,128,0.18);font-weight:700;color:#4ade80;" : ""}">
-                    <td style="text-align:left;padding:3px 6px;white-space:nowrap;">${row.label}</td>
-                    <td style="padding:3px 4px;color:${(row.treMm ?? 1) < 0.5 ? "#4ade80" : "#fbbf24"};">${row.treMm != null ? `${row.treMm.toFixed(2)}mm` : "—"}</td>
-                    <td style="padding:3px 4px;">${row.cbNmi.toFixed(3)}</td>
-                    <td style="padding:3px 6px;">${row.elapsedMs}</td>
+                  <tr data-cmp-norm="${row.id}" class="${idx === 0 ? "best" : ""}">
+                    <td>${row.label}</td>
+                    <td class="${(row.treMm ?? 1) < 0.5 ? "good" : "mid"}">${row.treMm != null ? `${row.treMm.toFixed(2)} mm` : "—"}</td>
+                    <td>${row.cbNmi.toFixed(3)}</td>
+                    <td>${row.elapsedMs}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -2151,12 +2146,12 @@ function render({ model, el }) {
       const qcCard = document.createElement("div");
       qcCard.className = "fdbs-card";
       qcCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Mini-WarpDrive &amp; Slice Overlay</span></div>
+        <div class="fdbs-card-title"><span>Mini-WarpDrive and slice overlay</span></div>
         <div class="fdbs-row" style="flex-wrap:nowrap;">
-          <span style="white-space:nowrap;flex-shrink:0;">Slice View</span>
+          <span style="white-space:nowrap;flex-shrink:0;">Slice view</span>
           <div id="p-slice-src-host" style="flex:1;min-width:0;max-width:235px;"></div>
         </div>
-        <label class="fdbs-item-check"><input type="checkbox" id="p-show-ct3d" ${patient.showCtArtifact3D ? "checked" : ""}/> Show 3D Electrode Artifact Cloud</label>
+        <label class="fdbs-item-check"><input type="checkbox" id="p-show-ct3d" ${patient.showCtArtifact3D ? "checked" : ""}/> Show 3D electrode artifact cloud</label>
         <div class="fdbs-slider-row"><span class="fdbs-math">Δx (mm)</span><input type="range" id="w-dx" min="-5" max="5" step="0.2" value="${patient.warpNudge.dx}"/><span class="fdbs-val" id="wv-dx">${patient.warpNudge.dx.toFixed(1)}</span></div>
         <div class="fdbs-slider-row"><span class="fdbs-math">Δy (mm)</span><input type="range" id="w-dy" min="-5" max="5" step="0.2" value="${patient.warpNudge.dy}"/><span class="fdbs-val" id="wv-dy">${patient.warpNudge.dy.toFixed(1)}</span></div>
         <div class="fdbs-slider-row"><span class="fdbs-math">Δz (mm)</span><input type="range" id="w-dz" min="-5" max="5" step="0.2" value="${patient.warpNudge.dz}"/><span class="fdbs-val" id="wv-dz">${patient.warpNudge.dz.toFixed(1)}</span></div>
@@ -2225,7 +2220,7 @@ function render({ model, el }) {
         patient.ctVol = demo.ctVol;
         patient.postopModality = mod;
         patient.busy = false;
-        setLog(`Synthetic native <b>Post-op ${mod.toUpperCase()}</b> case ready! Click <b>Run Full Pipeline</b> to co-register, normalize, and auto-fit leads.`);
+        setLog(`Synthetic native <b>Post-op ${mod.toUpperCase()}</b> case loaded. Click <b>Run full pipeline</b> to co-register, normalize and fit the leads.`);
         renderSidebar();
       };
       upCard.querySelector("#p-demo-ct").addEventListener("click", () => loadDemo("ct"));
@@ -2311,7 +2306,7 @@ function render({ model, el }) {
             patient.coregRes = cr;
             patient.mriToCtMat = cr.mriToCtMat;
             patient.coregWarpField = cr.coregWarpField || null;
-            const cErr = cr.tre?.meanMm != null ? ` · <span style="color:${cr.tre.meanMm < 0.5 ? "#4ade80" : "#fbbf24"}">err ${cr.tre.meanMm.toFixed(2)} mm</span>` : "";
+            const cErr = cr.tre?.meanMm != null ? ` · <span style="color:${cr.tre.meanMm < 0.5 ? "var(--ok)" : "var(--warn)"}">err ${cr.tre.meanMm.toFixed(2)} mm</span>` : "";
             lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b> (${cr.engine || "6-DOF Rigid NMI"}): NMI ${cr.nmiBefore}→${cr.nmiAfter}${cErr} (${cr.elapsedMs} ms)`);
           }
           let onnxBuf = null;
@@ -2356,7 +2351,7 @@ function render({ model, el }) {
           patient.normRes = nr;
           patient.mniToNativeMriMat = nr.mniToNativeMriMat;
           patient.warpField = nr.warpField || null;
-          const nErr = nr.tre?.meanMm != null ? ` · <span style="color:${nr.tre.meanMm < 0.5 ? "#4ade80" : "#fbbf24"}">err ${nr.tre.meanMm.toFixed(2)} mm</span>` : "";
+          const nErr = nr.tre?.meanMm != null ? ` · <span style="color:${nr.tre.meanMm < 0.5 ? "var(--ok)" : "var(--warn)"}">err ${nr.tre.meanMm.toFixed(2)} mm</span>` : "";
           lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter}${nErr} (${nr.elapsedMs} ms)`);
 
           patient.sliceSource = patient.ctVol ? "blend" : "patient_mri";
@@ -2375,7 +2370,7 @@ function render({ model, el }) {
             // QC: flag fits where no clean straight shaft was found (fit fell back to all thresholded voxels)
             const weak = [["L", L], ["R", R]].filter(([, f]) => f && f.robust === false).map(([s]) => s);
             if (weak.length) {
-              lines.push(`<span style="color:#f59e0b">⚠ QC: no clean straight shaft found for ${weak.join(" &amp; ")} — fit may include wires/bone. Check slices and adjust the HU threshold or place the lead manually.</span>`);
+              lines.push(`<span style="color:var(--warn)">QC: no clean straight shaft found for ${weak.join(" &amp; ")} — fit may include wires/bone. Check slices and adjust the HU threshold or place the lead manually.</span>`);
             }
           }
           // Auto-run DiODe v2 directional orientation if Post-op CT is present
@@ -2573,13 +2568,13 @@ function render({ model, el }) {
       ctrlCard.className = "fdbs-card";
       ctrlCard.innerHTML = `
         <div class="fdbs-card-title">
-          <span>DBS Electrode &amp; Steering</span>
-          <label style="display:flex;align-items:center;gap:4px;text-transform:none;font-weight:600;cursor:pointer;">
+          <span>Electrode and steering</span>
+          <label class="fdbs-check-label">
             <input type="checkbox" id="fdbs-lead-en" ${lead.enabled ? "checked" : ""}/> Enabled
           </label>
         </div>
         <div class="fdbs-row">
-          <div style="display:flex;gap:5px;flex:1;">
+          <div style="display:flex;gap:8px;flex:1;">
             ${leads.map((l, i) => `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-lidx="${i}" style="flex:1;">${l.label}</button>`).join("")}
           </div>
         </div>
@@ -2587,9 +2582,9 @@ function render({ model, el }) {
           <span style="white-space:nowrap;flex-shrink:0;">Model</span>
           <div id="fdbs-lead-model-host" style="flex:1;min-width:0;max-width:265px;"></div>
         </div>
-        <div style="font-size:11.5px;color:var(--muted);">
-          Multi-Select Contacts / Segments (or click directly on 3D lead):<br/>
-          <span class="fdbs-math"><b>p</b><sub>act</sub> = (${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)})</span> mm
+        <div class="fdbs-note">
+          Select contacts here or on the 3D lead<br/>
+          <span class="fdbs-math"><b>p</b><sub>act</sub> = (${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)}) mm</span>
         </div>
         <div class="fdbs-contact-matrix">${matrixRows.join("")}</div>
         <div class="fdbs-slider-row"><span class="fdbs-math">x<sub>tip</sub> (mm)</span><input type="range" id="s-x" min="-32" max="32" step="0.2" value="${lead.tip[0]}"/><span class="fdbs-val" id="v-x">${lead.tip[0].toFixed(1)}</span></div>
@@ -2614,30 +2609,30 @@ function render({ model, el }) {
       annCard.className = "fdbs-card";
       annCard.innerHTML = `
         <div class="fdbs-card-title">
-          <span>Contact Distance Annotations (${lead.id === "left" ? "L" : "R"} · ${selectedContactId})</span>
-          ${leadAnnCount > 0 ? `<button class="fdbs-btn" id="fdbs-clear-c-anns" style="padding:2px 8px;font-size:10.5px;">Clear (${leadAnnCount})</button>` : `<span style="font-size:10.5px;color:var(--muted);">3D Synced</span>`}
+          <span>Contact distances (${lead.id === "left" ? "L" : "R"} · ${selectedContactId})</span>
+          ${leadAnnCount > 0 ? `<button class="fdbs-btn fdbs-btn-sm" id="fdbs-clear-c-anns">Clear (${leadAnnCount})</button>` : ""}
         </div>
         <div class="fdbs-row" style="gap:4px;flex-wrap:wrap;">
-          ${contactList.map((c) => `<button class="fdbs-btn ${c.id === selectedContactId ? "active" : ""}" data-ann-cid="${c.id}" style="padding:3px 7px;font-size:11px;">${c.id}</button>`).join("")}
+          ${contactList.map((c) => `<button class="fdbs-btn fdbs-btn-sm ${c.id === selectedContactId ? "active" : ""}" data-ann-cid="${c.id}" style="flex:1;padding:0 4px;">${c.id}</button>`).join("")}
         </div>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn ${hasDistSummary ? "active" : ""}" id="fdbs-pin-contact-dist-sum" style="flex:1;font-size:11.5px;white-space:nowrap;">${hasDistSummary ? `Distance Card Pinned (${selectedContactId}) ✓` : `Pin ${selectedContactId} Distance Annotation`}</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn ${hasDistSummary ? "active" : ""}" id="fdbs-pin-contact-dist-sum" style="flex:1;">${hasDistSummary ? `Distance card pinned (${selectedContactId})` : `Pin ${selectedContactId} distance card`}</button>
         </div>
-        <div style="font-size:11px;color:var(--muted);margin-top:2px;">Individual ROI Distance Rulers (draggable 3D connector):</div>
+        <div class="fdbs-note">Distance to each nearby structure</div>
         <div style="display:flex;flex-direction:column;gap:4px;" id="fdbs-c-dist-list">
           ${selNearRois.length ? selNearRois.map((nr, i) => {
             const pinned = Boolean(findContactAnnotation(lead.id, selectedContactId, "contact_dist", nr.id));
             return `
-              <div class="fdbs-row" style="gap:6px;">
-                <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1;overflow:hidden;">
+              <div class="fdbs-row" style="gap:8px;">
+                <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1;overflow:hidden;">
                   <span class="fdbs-dot" style="background:${nr.color};flex-shrink:0;"></span>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;">${nr.name} (${nr.hemi})</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;">${nr.name} (${nr.hemi})</span>
                 </span>
-                <span class="fdbs-math" style="font-size:11.5px;white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
-                <button class="fdbs-btn ${pinned ? "active" : ""}" data-pin-dist-idx="${i}" style="padding:3px 8px;font-size:10.5px;white-space:nowrap;">${pinned ? "Pinned ✓" : "Pin Dist"}</button>
+                <span class="fdbs-math" style="font-size:12px;white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
+                <button class="fdbs-btn fdbs-btn-sm ${pinned ? "active" : ""}" data-pin-dist-idx="${i}" style="width:56px;">${pinned ? "Pinned" : "Pin"}</button>
               </div>
             `;
-          }).join("") : `<div style="font-size:11.5px;color:var(--muted);">No non-activated neighbor ROIs found.</div>`}
+          }).join("") : `<div style="font-size:12px;color:var(--muted);">No nearby non-activated structures</div>`}
         </div>
       `;
       tabBody.appendChild(annCard);
@@ -2664,19 +2659,19 @@ function render({ model, el }) {
 
       const ovCard = document.createElement("div");
       ovCard.className = "fdbs-card";
-      ovCard.innerHTML = `<div class="fdbs-card-title"><span>VTA Anatomical Localization</span><span>${lastOverlaps.length} hits</span></div><div id="fdbs-ov-list"></div>`;
+      ovCard.innerHTML = `<div class="fdbs-card-title"><span>Structures in the VTA</span><span>${lastOverlaps.length} hits</span></div><div id="fdbs-ov-list"></div>`;
       tabBody.appendChild(ovCard);
       const ovList = ovCard.querySelector("#fdbs-ov-list");
 
       const fillOverlapList = () => {
         if (lastOverlaps.length === 0) {
-          ovList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS nuclei within active VTA.</div>`;
+          ovList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS nuclei in the active VTA</div>`;
           return;
         }
         ovList.innerHTML = lastOverlaps.slice(0, 10).map((o) => `
           <div class="fdbs-bar-item">
             <div class="fdbs-bar-head">
-              <span style="display:flex;align-items:center;gap:5px;font-weight:700;">
+              <span style="display:flex;align-items:center;gap:8px;font-weight:500;">
                 <span class="fdbs-dot" style="background:${o.color}"></span>
                 ${o.code} <span style="color:var(--muted);font-weight:400;">(${o.hemi})</span>
               </span>
@@ -2820,16 +2815,16 @@ function render({ model, el }) {
       cfgCard.className = "fdbs-card";
       cfgCard.innerHTML = `
         <div class="fdbs-card-title">
-          <span>Directional Lead Orientation</span>
-          <span class="fdbs-status-pill">${mSpec.directional ? "1-3-3-1 Marker" : "Ring Lead"}</span>
+          <span>Lead orientation</span>
+          <span class="fdbs-status-pill">${mSpec.directional ? "1-3-3-1 marker" : "Ring lead"}</span>
         </div>
-        <div class="fdbs-row" style="gap:6px;">
+        <div class="fdbs-row" style="gap:8px;">
           ${leads.map((l, i) => {
             const shortLbl = l.label.replace(/\bLeft\b/g, "L").replace(/\bRight\b/g, "R");
             return `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-ol="${i}" style="flex:1;white-space:nowrap;">${shortLbl} (${(l.rotDeg || 0) >= 0 ? "+" : ""}${Math.round(l.rotDeg || 0)}°)</button>`;
           }).join("")}
         </div>
-        <div style="font-size:11.5px;color:var(--muted);line-height:1.35;">
+        <div class="fdbs-note">
           <b>${lead.model}</b> — ${mSpec.label}
         </div>
         ${!mSpec.directional ? `<div class="fdbs-orient-warn">This lead is omnidirectional (ring contacts). Switch to a <b>1-3-3-1</b> directional lead in the <b>Leads</b> tab to steer segments.</div>` : ""}
@@ -2841,7 +2836,7 @@ function render({ model, el }) {
           <div><b>Data needed:</b> ${mInfo.needs}</div>
           <div><b>Precision:</b> ${mInfo.accuracy} · <b>180°:</b> ${mInfo.ambiguity}</div>
           <div class="fdbs-orient-pills">
-            <span class="fdbs-pill-badge ${hasCT ? "ok" : "warn"}">Post-op CT: ${hasCT ? "Loaded ✓" : "Not loaded"}</span>
+            <span class="fdbs-pill-badge ${hasCT ? "ok" : "warn"}">Post-op CT: ${hasCT ? "loaded" : "not loaded"}</span>
             ${ctRes ? `<span class="fdbs-pill-badge ${ctRes.polarQuality === "optimal" ? "ok" : ctRes.polarQuality === "moderate" ? "mid" : "warn"}">θ<sub>CT</sub>: ${ctRes.polarAngleDeg}° (${ctRes.polarQuality})</span>` : ""}
             ${ctRes ? `<span class="fdbs-pill-badge ${ctRes.confidence >= 85 ? "ok" : ctRes.confidence >= 60 ? "mid" : "warn"}">Conf: ${ctRes.confidence}%${ctRes.uncertaintyDeg != null ? ` (±${ctRes.uncertaintyDeg}°)` : ""}</span>` : ""}
             ${ctRes?.markerSnrSigma != null ? `<span class="fdbs-pill-badge ${ctRes.markerSnrSigma >= 4.5 ? "ok" : ctRes.markerSnrSigma >= 2.5 ? "mid" : "warn"}">SNR: ${ctRes.markerSnrSigma}σ</span>` : ""}
@@ -2858,14 +2853,14 @@ function render({ model, el }) {
       vizCard.className = "fdbs-card";
       vizCard.innerHTML = `
         <div class="fdbs-card-title">
-          <span>${isCTOrientMethod && ctRes ? "Perpendicular CT Marker Slice &amp; Polar Radar" : "Interactive Directional Compass (Seg A / B / C)"}</span>
+          <span>${isCTOrientMethod && ctRes ? "CT marker slice" : "Directional compass"}</span>
           <span class="fdbs-val" id="o-deg-badge">${(lead.rotDeg || 0) >= 0 ? "+" : ""}${Math.round((lead.rotDeg || 0) * 10) / 10}°</span>
         </div>
         <div class="fdbs-orient-canvas-wrap">
           <canvas id="o-polar-canvas" width="224" height="224" title="Drag on the dial to rotate Segment A orientation"></canvas>
         </div>
-        <div style="font-size:11px;color:var(--muted);text-align:center;">
-          Drag dial to rotate · <span style="color:#fbbf24;font-weight:700;">■</span> Marker / Seg A &nbsp; <span style="color:#38bdf8;font-weight:700;">■</span> Seg B (+120°) &nbsp; <span style="color:#a78bfa;font-weight:700;">■</span> Seg C (−120°)
+        <div class="fdbs-legend">
+          <span><i class="fdbs-key" style="background:#fbbf24"></i>Marker, segment A</span><span><i class="fdbs-key" style="background:#38bdf8"></i>B (+120°)</span><span><i class="fdbs-key" style="background:#a78bfa"></i>C (−120°)</span>
         </div>
         ${isCTOrientMethod ? `
           <div class="fdbs-slider-row">
@@ -2873,20 +2868,20 @@ function render({ model, el }) {
             <input type="range" id="o-mdist" min="7.5" max="16.5" step="0.25" value="${curDist}" title="Drag to lock manual marker distance (mm), or double-click to reset to Auto"/>
             <span class="fdbs-val" id="o-mdist-v">${curDist.toFixed(2)}</span>
           </div>
-          <div class="fdbs-row" style="gap:6px;">
-            <button class="fdbs-btn active" id="o-detect-one" style="flex:1;white-space:nowrap;" ${!hasCT ? "disabled" : ""}>Detect ${lead.id === "left" ? "L" : "R"}</button>
+          <div class="fdbs-row" style="gap:8px;">
+            <button class="fdbs-btn primary" id="o-detect-one" style="flex:1;white-space:nowrap;" ${!hasCT ? "disabled" : ""}>Detect ${lead.id === "left" ? "L" : "R"}</button>
             <button class="fdbs-btn" id="o-detect-both" style="flex:1;white-space:nowrap;" ${!hasCT ? "disabled" : ""}>Detect L &amp; R</button>
             <button class="fdbs-btn" id="o-flip180" style="white-space:nowrap;" title="Resolve 180° CT ambiguity">Flip 180°</button>
           </div>
-          ${!hasCT ? `<button class="fdbs-btn" id="o-load-demo-ct" style="width:100%;">Load Demo Post-op CT (with Embedded C-Marker)</button>` : ""}
+          ${!hasCT ? `<button class="fdbs-btn" id="o-load-demo-ct" style="width:100%;">Load demo CT with orientation marker</button>` : ""}
         ` : orientState.method === "xray" ? `
-          <div class="fdbs-slider-row"><span>AP Offset (L↔R)</span><input type="range" id="o-x-ap" min="-1" max="1" step="0.05" value="${orientState.apOffset[lid]}"/><span class="fdbs-val" id="o-x-ap-v">${orientState.apOffset[lid].toFixed(2)}</span></div>
-          <div class="fdbs-slider-row"><span>Lat Offset (P↔A)</span><input type="range" id="o-x-lat" min="-1" max="1" step="0.05" value="${orientState.latOffset[lid]}"/><span class="fdbs-val" id="o-x-lat-v">${orientState.latOffset[lid].toFixed(2)}</span></div>
-          <div class="fdbs-row" style="gap:6px;">
-            <button class="fdbs-btn active" id="o-solve-xray" style="flex:1;">Solve from AP + Lateral</button>
+          <div class="fdbs-slider-row"><span>AP offset, L–R</span><input type="range" id="o-x-ap" min="-1" max="1" step="0.05" value="${orientState.apOffset[lid]}"/><span class="fdbs-val" id="o-x-ap-v">${orientState.apOffset[lid].toFixed(2)}</span></div>
+          <div class="fdbs-slider-row"><span>Lat offset, P–A</span><input type="range" id="o-x-lat" min="-1" max="1" step="0.05" value="${orientState.latOffset[lid]}"/><span class="fdbs-val" id="o-x-lat-v">${orientState.latOffset[lid].toFixed(2)}</span></div>
+          <div class="fdbs-row" style="gap:8px;">
+            <button class="fdbs-btn primary" id="o-solve-xray" style="flex:1;">Solve from AP and lateral</button>
             <button class="fdbs-btn" id="o-flip180">Flip 180°</button>
           </div>
-          <div class="fdbs-row" style="gap:6px;">
+          <div class="fdbs-row" style="gap:8px;">
             <div class="fdbs-file-box" style="flex:1;">
               <label><b>AP X-Ray</b> (.png/.jpg)</label>
               <input type="file" id="o-xray-ap-file" accept="image/*"/>
@@ -2897,13 +2892,13 @@ function render({ model, el }) {
             </div>
           </div>
           ${(orientState.xrayApUrl || orientState.xrayLatUrl) ? `
-            <div class="fdbs-row" style="gap:6px;">
+            <div class="fdbs-row" style="gap:8px;">
               ${orientState.xrayApUrl ? `<img src="${orientState.xrayApUrl}" class="fdbs-xray-thumb" alt="AP X-Ray"/>` : ""}
               ${orientState.xrayLatUrl ? `<img src="${orientState.xrayLatUrl}" class="fdbs-xray-thumb" alt="Lateral X-Ray"/>` : ""}
             </div>
           ` : ""}
         ` : `
-          <div class="fdbs-row" style="gap:5px;">
+          <div class="fdbs-row" style="gap:8px;">
             <button class="fdbs-btn" data-opreset="0" style="flex:1;">0° Ant</button>
             <button class="fdbs-btn" data-opreset="90" style="flex:1;">+90°</button>
             <button class="fdbs-btn" data-opreset="-90" style="flex:1;">−90°</button>
@@ -2951,10 +2946,7 @@ function render({ model, el }) {
           ctx.drawImage(tmp, cx - R - 8, cy - R - 8, (R + 8) * 2, (R + 8) * 2);
           ctx.restore();
         } else {
-          const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, R + 10);
-          g.addColorStop(0, "rgba(15, 29, 58, 0.92)");
-          g.addColorStop(1, "rgba(4, 11, 29, 0.96)");
-          ctx.fillStyle = g;
+          ctx.fillStyle = "#19191b";
           ctx.beginPath();
           ctx.arc(cx, cy, R + 8, 0, Math.PI * 2);
           ctx.fill();
@@ -3017,7 +3009,7 @@ function render({ model, el }) {
           const lx = cx + Math.sin(mid) * (R * 0.72);
           const ly = cy - Math.cos(mid) * (R * 0.72);
           ctx.fillStyle = sd.color;
-          ctx.font = "700 11px 'Helvetica Neue', Arial, sans-serif";
+          ctx.font = "500 12px 'IBM Plex Mono', Consolas, monospace";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText(sd.label, lx, ly);
@@ -3050,12 +3042,12 @@ function render({ model, el }) {
 
         // Cardinal labels
         ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
-        ctx.font = "600 10px 'Helvetica Neue', Arial, sans-serif";
+        ctx.font = "400 11px 'IBM Plex Mono', Consolas, monospace";
         ctx.textAlign = "center";
-        ctx.fillText("0° (A)", cx, 10);
-        ctx.fillText("180°", cx, H - 6);
-        ctx.fillText("+90°", W - 15, cy + 3);
-        ctx.fillText("−90°", 15, cy + 3);
+        ctx.fillText("0° A", cx, 7);
+        ctx.fillText("180°", cx, H - 7);
+        ctx.fillText("+90", W - 11, cy - 8);
+        ctx.fillText("−90", 11, cy - 8);
       };
       drawOrientPolar();
 
@@ -3274,10 +3266,10 @@ function render({ model, el }) {
       const modeCard = document.createElement("div");
       modeCard.className = "fdbs-card";
       modeCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Connectomic Fiber Filtering</span><span>154 Tracts</span></div>
+        <div class="fdbs-card-title"><span>Fiber filtering</span><span>154 tracts</span></div>
         <div class="fdbs-row">
-          <button class="fdbs-btn ${tractsMode === "activated" ? "active" : ""}" id="tm-act" style="flex:1;">Activated Only</button>
-          <button class="fdbs-btn ${tractsMode === "all" ? "active" : ""}" id="tm-all" style="flex:1;">All Selected</button>
+          <button class="fdbs-btn ${tractsMode === "activated" ? "active" : ""}" id="tm-act" style="flex:1;">Activated only</button>
+          <button class="fdbs-btn ${tractsMode === "all" ? "active" : ""}" id="tm-all" style="flex:1;">All selected</button>
         </div>
         <div class="fdbs-list" style="max-height:175px;">
           ${allGroups.map((g) => {
@@ -3295,7 +3287,7 @@ function render({ model, el }) {
       const hitsCard = document.createElement("div");
       hitsCard.className = "fdbs-card";
       hitsCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Recruited Pathways (Live)</span><span>${lastTractHits.length} bundles</span></div>
+        <div class="fdbs-card-title"><span>Recruited pathways</span><span>${lastTractHits.length} bundles</span></div>
         <div id="fdbs-tr-hits"></div>
       `;
       tabBody.appendChild(hitsCard);
@@ -3303,13 +3295,13 @@ function render({ model, el }) {
 
       const fillHits = () => {
         if (lastTractHits.length === 0) {
-          hitsList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS connectome fibers intersect active VTA.</div>`;
+          hitsList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS fibers cross the active VTA</div>`;
           return;
         }
         hitsList.innerHTML = lastTractHits.slice(0, 16).map((h) => `
           <div class="fdbs-bar-item">
             <div class="fdbs-bar-head">
-              <span style="display:flex;align-items:center;gap:5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <span style="display:flex;align-items:center;gap:8px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                 <span class="fdbs-dot" style="background:${h.color}"></span>
                 ${h.name} <span style="color:var(--muted);font-weight:400;">(${h.hemi})</span>
               </span>
@@ -3336,10 +3328,10 @@ function render({ model, el }) {
       const optCard = document.createElement("div");
       optCard.className = "fdbs-card";
       optCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Multi-Atlas Rendering</span><span class="fdbs-status-pill">${loadedAtlases.size} / ${atlasCatalog.length || 1} Loaded</span></div>
-        <div class="fdbs-slider-row"><span>Brain Shell</span><input type="range" id="s-brain" min="0" max="1" step="0.02" value="${brainOpacity}"/><span class="fdbs-val" id="v-brain">${brainOpacity.toFixed(2)}</span></div>
-        <div class="fdbs-slider-row"><span>Atlas α</span><input type="range" id="s-op" min="0.1" max="1.0" step="0.05" value="${atlasOpacity}"/><span class="fdbs-val" id="v-op">${Math.round(atlasOpacity * 100)}%</span></div>
-        <div class="fdbs-slider-row"><span>7T Contrast</span><input type="range" id="s-con" min="0.5" max="2.5" step="0.1" value="${mriContrast.contrast}"/><span class="fdbs-val" id="v-con">${mriContrast.contrast.toFixed(1)}</span></div>
+        <div class="fdbs-card-title"><span>Atlas display</span><span class="fdbs-status-pill">${loadedAtlases.size} / ${atlasCatalog.length || 1} loaded</span></div>
+        <div class="fdbs-slider-row"><span>Brain shell</span><input type="range" id="s-brain" min="0" max="1" step="0.02" value="${brainOpacity}"/><span class="fdbs-val" id="v-brain">${brainOpacity.toFixed(2)}</span></div>
+        <div class="fdbs-slider-row"><span>Atlas opacity</span><input type="range" id="s-op" min="0.1" max="1.0" step="0.05" value="${atlasOpacity}"/><span class="fdbs-val" id="v-op">${Math.round(atlasOpacity * 100)}%</span></div>
+        <div class="fdbs-slider-row"><span>7T contrast</span><input type="range" id="s-con" min="0.5" max="2.5" step="0.1" value="${mriContrast.contrast}"/><span class="fdbs-val" id="v-con">${mriContrast.contrast.toFixed(1)}</span></div>
         <div class="fdbs-row" style="padding-top:2px;">
           <label class="fdbs-item-check"><input type="checkbox" id="h-lh" ${visibleHemi.lh ? "checked" : ""}/> Left</label>
           <label class="fdbs-item-check"><input type="checkbox" id="h-rh" ${visibleHemi.rh ? "checked" : ""}/> Right</label>
@@ -3347,13 +3339,13 @@ function render({ model, el }) {
         </div>
         <label class="fdbs-item-check" title="When loading an atlas, automatically show only ROIs containing lead contacts and hide all others">
           <input type="checkbox" id="fdbs-contact-rois-only" ${contactRoisOnlyOnLoad ? "checked" : ""}/>
-          <span>Auto-show only ROIs containing lead contacts</span>
+          <span>Show only ROIs with lead contacts on load</span>
         </label>
-        <div class="fdbs-row" style="gap:6px;">
-          <button class="fdbs-btn active" id="fdbs-filter-contact-rois" style="flex:1;font-size:12px;">Show Contact ROIs Only</button>
-          <button class="fdbs-btn" id="fdbs-show-all-rois" style="font-size:12px;">Show All</button>
+        <div class="fdbs-row" style="gap:8px;">
+          <button class="fdbs-btn" id="fdbs-filter-contact-rois" style="flex:1;">Contact ROIs only</button>
+          <button class="fdbs-btn" id="fdbs-show-all-rois">Show all</button>
         </div>
-        ${atlasFilterStatus ? `<div class="fdbs-log" style="font-size:11.5px;">${atlasFilterStatus}</div>` : ""}
+        ${atlasFilterStatus ? `<div class="fdbs-log">${atlasFilterStatus}</div>` : ""}
       `;
       tabBody.appendChild(optCard);
 
@@ -3364,11 +3356,11 @@ function render({ model, el }) {
         const cats = ["All", "Subcortex & Basal Ganglia", "Thalamus", "Cerebellum & Ataxia", "Brainstem & Arousal", "Sweetspots & Networks", "Cortex, Limbic & Tracts"];
         const catShort = { "All": "All", "Subcortex & Basal Ganglia": "Subcortex", "Thalamus": "Thalamus", "Cerebellum & Ataxia": "Cerebellum", "Brainstem & Arousal": "Brainstem", "Sweetspots & Networks": "Sweetspots", "Cortex, Limbic & Tracts": "Cortex/Tracts" };
         libCard.innerHTML = `
-          <div class="fdbs-card-title"><span>Universal Atlas Library (${atlasCatalog.length})</span><span style="font-size:10.5px;opacity:0.8;">Lazy-Load</span></div>
+          <div class="fdbs-card-title"><span>Atlas library</span><span>${atlasCatalog.length} atlases</span></div>
           <div style="display:flex;flex-wrap:wrap;gap:4px;">
-            ${cats.map((c) => `<button class="fdbs-btn ${atlasCatFilter === c ? "active" : ""}" data-acat="${c}" style="padding:3px 7px;font-size:10.5px;">${catShort[c]}</button>`).join("")}
+            ${cats.map((c) => `<button class="fdbs-btn fdbs-btn-sm ${atlasCatFilter === c ? "active" : ""}" data-acat="${c}">${catShort[c]}</button>`).join("")}
           </div>
-          <input type="text" class="fdbs-search" id="fdbs-lib-search" placeholder="Search DISTAL, THOMAS, SUIT, Nettekoven, Morel, AAN, Sweetspots..." value="${atlasLibSearch}"/>
+          <input type="text" class="fdbs-search" id="fdbs-lib-search" placeholder="Search atlases" value="${atlasLibSearch}"/>
           <div class="fdbs-list" id="fdbs-lib-list" style="max-height:210px;"></div>
         `;
         tabBody.appendChild(libCard);
@@ -3386,18 +3378,18 @@ function render({ model, el }) {
             const isBusy = loadingAtlases.has(a.slug);
             const szLabel = a.sizeKB >= 1024 ? `${(a.sizeKB / 1024).toFixed(1)} MB` : `${Math.round(a.sizeKB)} KB`;
             return `
-              <div class="fdbs-row" style="gap:6px;padding:3px 2px;border-bottom:1px solid var(--border);">
+              <div class="fdbs-lib-row">
                 <div style="min-width:0;flex:1;">
-                  <div style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${a.name}">${a.name}</div>
-                  <div style="font-size:10.5px;color:var(--muted);">${a.nStructures} structs${a.nTracts ? ` · ${a.nTracts} tracts` : ""} · ${szLabel}</div>
+                  <div style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${a.name}">${a.name}</div>
+                  <div class="fdbs-note">${a.nStructures} structures${a.nTracts ? ` · ${a.nTracts} tracts` : ""} · ${szLabel}</div>
                 </div>
                 ${a.slug === "focus_2026"
-                  ? `<span class="fdbs-pill-badge ok" style="font-size:10px;">Default ✓</span>`
+                  ? `<span class="fdbs-note">Default</span>`
                   : isBusy
-                    ? `<button class="fdbs-btn" disabled style="padding:3px 8px;font-size:11px;">Loading…</button>`
+                    ? `<button class="fdbs-btn fdbs-btn-sm" disabled>Loading…</button>`
                     : isLoaded
-                      ? `<button class="fdbs-btn active" data-unload-atlas="${a.slug}" style="padding:3px 8px;font-size:11px;" title="Unload atlas">Loaded ×</button>`
-                      : `<button class="fdbs-btn" data-load-atlas="${a.slug}" style="padding:3px 8px;font-size:11px;">+ Load</button>`}
+                      ? `<button class="fdbs-btn fdbs-btn-sm active" data-unload-atlas="${a.slug}" title="Unload atlas">Unload</button>`
+                      : `<button class="fdbs-btn fdbs-btn-sm" data-load-atlas="${a.slug}">Load</button>`}
               </div>
             `;
           }).join("");
@@ -3426,8 +3418,8 @@ function render({ model, el }) {
       const listCard = document.createElement("div");
       listCard.className = "fdbs-card";
       listCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Loaded Structures (${meshesMeta.length})</span><button class="fdbs-btn" id="fdbs-clear-all" style="padding:2px 8px;font-size:10.5px;">Clear All</button></div>
-        <input type="text" class="fdbs-search" id="fdbs-search" placeholder="Search STN, GPi, H1, DN, SUIT, THOMAS, RN..."/>
+        <div class="fdbs-card-title"><span>Structures (${meshesMeta.length})</span><button class="fdbs-btn fdbs-btn-sm" id="fdbs-clear-all">Hide all</button></div>
+        <input type="text" class="fdbs-search" id="fdbs-search" placeholder="Search structures"/>
         <div class="fdbs-list" id="fdbs-struct-list" style="max-height:240px;"></div>
       `;
       tabBody.appendChild(listCard);
@@ -3455,7 +3447,7 @@ function render({ model, el }) {
           <label class="fdbs-item-check">
             <input type="checkbox" data-code="${k}" ${visibleStructCodes.has(k) ? "checked" : ""}/>
             <span class="fdbs-dot" style="background:${s.color}"></span>
-            <span style="font-weight:700;min-width:44px;">${s.code}</span>
+            <span style="font-weight:500;min-width:44px;">${s.code}</span>
             <span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.name}</span>
           </label>
         `;
@@ -4457,8 +4449,8 @@ function render({ model, el }) {
       tooltip.style.left = `${e.clientX - rect.left + 12}px`;
       tooltip.style.top = `${e.clientY - rect.top + 12}px`;
       tooltip.innerHTML = ud.kind === "handle-entry"
-        ? `<div style="font-weight:700;color:#38bdf8;">Trajectory Entry Handle</div><div style="font-size:11.5px;">Drag to tilt lead angle around locked tip</div>`
-        : `<div style="font-weight:700;color:#FA4616;">Target Tip Handle</div><div style="font-size:11.5px;">Drag in 3D to shift lead position</div>`;
+        ? `<div style="font-weight:500;color:#38bdf8;">Trajectory entry</div><div style="font-size:12px;">Drag to tilt lead angle around locked tip</div>`
+        : `<div style="font-weight:500;color:#FA4616;">Target tip</div><div style="font-size:12px;">Drag in 3D to shift lead position</div>`;
       return;
     }
 
@@ -4479,26 +4471,26 @@ function render({ model, el }) {
         const nearRois = findClosestNonActivatedROIs(cPos, 3);
         const rowsHtml = nearRois.length
           ? nearRois.map((nr) => `
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;font-size:11px;">
-                <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;font-size:12px;">
+                <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                   <span style="width:7px;height:7px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
                   <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
                 </span>
-                <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
+                <span style="font-weight:500;color:var(--text);white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
               </div>`).join("")
-          : `<div style="font-size:10.5px;color:#9db4d8;margin-top:2px;">No non-activated neighbor ROIs found</div>`;
-        tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label} · ${ud.contactId}</div>
-          <div style="font-size:11px;">${ud.isSegment ? "Directional Segment (120°)" : "Full Ring Contact"} · <b>${isAct ? "ACTIVE" : "Inactive"}</b></div>
-          <div style="font-size:10px;color:#9db4d8;">MNI (${cPos[0].toFixed(1)}, ${cPos[1].toFixed(1)}, ${cPos[2].toFixed(1)}) mm</div>
-          <div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.28);">
-            <div style="font-size:10px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.04em;">Closest Non-Activated Neighbor ROIs</div>
+          : `<div style="font-size:12px;color:var(--muted);margin-top:2px;">No nearby non-activated structures</div>`;
+        tooltip.innerHTML = `<div style="font-weight:500;color:${lead.color};">${lead.label} · ${ud.contactId}</div>
+          <div style="font-size:12px;">${ud.isSegment ? "Directional segment (120°)" : "Full ring contact"} · <b>${isAct ? "Active" : "Inactive"}</b></div>
+          <div style="font-size:12px;color:var(--muted);">MNI (${cPos[0].toFixed(1)}, ${cPos[1].toFixed(1)}, ${cPos[2].toFixed(1)}) mm</div>
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.28);">
+            <div style="font-size:12px;color:var(--muted);">Closest non-activated structures</div>
             ${rowsHtml}
           </div>
-          <div style="font-size:10px;color:#93c5fd;margin-top:4px;">Left-click: toggle · <b>Right-click: pin distance annotation</b></div>`;
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">Click to toggle, right-click to pin distances</div>`;
       } else {
-        tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label}</div>
-          <div style="font-size:11px;">${lead.model}</div>
-          <div style="font-size:10.5px;color:#9db4d8;">${dragLeadMode ? "Drag to reposition lead" : "Click to select · Shift+Drag (or Move Lead) to reposition"}</div>`;
+        tooltip.innerHTML = `<div style="font-weight:500;color:${lead.color};">${lead.label}</div>
+          <div style="font-size:12px;">${lead.model}</div>
+          <div style="font-size:12px;color:var(--muted);">${dragLeadMode ? "Drag to reposition lead" : "Click to select · Shift+Drag (or Move Lead) to reposition"}</div>`;
       }
       return;
     }
@@ -4512,13 +4504,13 @@ function render({ model, el }) {
       tooltip.style.left = `${e.clientX - rect.left + 12}px`;
       tooltip.style.top = `${e.clientY - rect.top + 12}px`;
       tooltip.innerHTML = `
-        <div style="font-weight:700;color:${s.color};">${s.code} (${s.hemi})</div>
+        <div style="font-weight:500;color:${s.color};">${s.code} (${s.hemi})</div>
         <div style="font-size:12px;">${s.name}</div>
-        <div style="font-size:11px;color:#9db4d8;margin-top:2px;">
+        <div style="font-size:12px;color:var(--muted);margin-top:2px;">
           ${s.zone} · <span class="fdbs-math">V = ${s.volumeMm3}</span> mm<sup>3</sup><br/>
           <span class="fdbs-math"><b>c</b> = (${s.centroid.join(", ")})</span> mm
         </div>
-        <div style="font-size:11px;color:#ffb199;margin-top:3px;">Click ROI to pin annotation</div>
+        <div style="font-size:12px;color:var(--text);margin-top:3px;">Click ROI to pin annotation</div>
       `;
     } else {
       tooltip.style.display = "none";
@@ -4631,24 +4623,24 @@ function render({ model, el }) {
         ? nearRois.map((nr, idx) => {
             const isPinned = Boolean(findContactAnnotation(lead.id, ud.contactId, "contact_dist", nr.id));
             return `
-            <button type="button" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:4px;padding:5px 8px;border-radius:7px;border:1px solid ${isPinned ? "#FA4616" : "rgba(148,163,184,0.32)"};background:${isPinned ? "rgba(250,70,22,0.22)" : "rgba(15,23,42,0.55)"};color:#f8fafc;cursor:pointer;font-size:11.5px;text-align:left;" title="Click to pin/unpin draggable 3D distance ruler annotation">
-              <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <button type="button" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin-top:4px;padding:8px;border-radius:6px;border:1px solid ${isPinned ? "var(--border-strong)" : "var(--border)"};background:${isPinned ? "var(--raised)" : "transparent"};color:var(--text);cursor:pointer;font-size:12px;text-align:left;" title="Click to pin/unpin draggable 3D distance ruler annotation">
+              <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                 <span style="width:8px;height:8px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
                 <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
               </span>
-              <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm · ${isPinned ? "Pinned ✓" : "+ Pin"}</span>
+              <span style="font-weight:500;color:var(--text);white-space:nowrap;">${nr.distMm.toFixed(2)} mm · ${isPinned ? "Pinned" : "Pin"}</span>
             </button>`;
           }).join("")
-        : `<div style="font-size:11px;color:#9db4d8;margin-top:4px;">No non-activated neighbor ROIs found</div>`;
+        : `<div style="font-size:12px;color:var(--muted);margin-top:4px;">No nearby non-activated structures</div>`;
       contactCtx.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div style="font-weight:700;color:${lead.color};font-size:12.5px;">${lead.label} · ${ud.contactId}</div>
-          <button type="button" data-ctx-close="1" style="border:none;background:transparent;color:#9db4d8;cursor:pointer;font-size:14px;line-height:1;padding:0 2px;">×</button>
+          <div style="font-weight:500;color:${lead.color};font-size:13px;">${lead.label} · ${ud.contactId}</div>
+          <button type="button" data-ctx-close="1" aria-label="Close" style="display:flex;border:none;background:transparent;color:var(--muted);cursor:pointer;padding:4px;"><svg class="fdbs-i " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <button type="button" data-pin-summary="1" style="width:100%;margin-top:5px;padding:5px 8px;border-radius:999px;border:1px solid #FA4616;background:${hasSummaryPin ? "#FA4616" : "rgba(250,70,22,0.24)"};color:#ffffff;font-weight:700;font-size:11.5px;cursor:pointer;">
-          ${hasSummaryPin ? "Distance Card Pinned ✓ (Click to Unpin)" : "+ Pin Draggable Distance Card to Contact"}
+        <button type="button" data-pin-summary="1" class="fdbs-btn ${hasSummaryPin ? "active" : ""}" style="width:100%;margin-top:8px;">
+          ${hasSummaryPin ? "Unpin distance card" : "Pin distance card to contact"}
         </button>
-        <div style="font-size:10.5px;color:#9db4d8;margin-top:5px;">Or pin an individual ROI distance ruler:</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:5px;">Or pin the distance to one structure</div>
         <div style="margin-top:2px;">${rowsHtml}</div>
       `;
     }
@@ -5164,7 +5156,7 @@ function render({ model, el }) {
     patient.mniToNativeMriMat = mat4Identity();
     patient.sliceSource = "7t";
     patient.warpNudge = { cx: 0, cy: -13, cz: -6, dx: 0, dy: 0, dz: 0, sigma: 14 };
-    patient.statusLog = "Cleared! Upload native Pre-op MRI & Post-op CT/MRI or click a Demo button.";
+    patient.statusLog = "Cleared. Upload native Pre-op MRI & Post-op CT/MRI or click a Demo button.";
     updateCtArtifactCloud(null);
 
     showSlices2D = false;

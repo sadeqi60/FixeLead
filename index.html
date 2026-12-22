@@ -4,46 +4,40 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fixelead</title>
-  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=9" />
+  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=10" />
   <style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-      background: #040b1d;
-      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      background: #141415;
+      font-family: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
     }
     #app { width: 100vw; height: 100vh; }
     #app .fdbs-root { height: 100vh !important; border-radius: 0 !important; border: none !important; }
     .ff-loader {
       position: fixed; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 16px;
-      background: radial-gradient(circle at 50% 45%, #0e2458 0%, #040b1d 72%);
-      color: #f8fafc; z-index: 999; transition: opacity 0.35s ease;
+      background: #141415; color: #ededed; z-index: 999; transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .ff-loader.done { opacity: 0; pointer-events: none; }
-    .ff-loader-title { font-family: "Newsreader", Georgia, serif; font-size: 32px; font-weight: 700; letter-spacing: -0.015em; }
-    .ff-loader-sub { font-size: 15px; color: #c4d7f2; }
-    .ff-bar-wrap {
-      width: 340px; height: 7px; border-radius: 999px;
-      background: rgba(255, 255, 255, 0.14); overflow: hidden;
-      border: 1px solid rgba(147, 197, 253, 0.25);
-    }
+    .ff-loader-title { font-family: "Newsreader", Georgia, serif; font-size: 32px; line-height: 40px; font-weight: 500; }
+    .ff-loader-sub { font-size: 14px; line-height: 20px; color: #a8a8ad; font-variant-numeric: tabular-nums; }
+    .ff-bar-wrap { width: 320px; height: 4px; border-radius: 2px; background: #2a2a2d; overflow: hidden; }
     .ff-bar-fill {
-      width: 5%; height: 100%;
-      background: linear-gradient(90deg, #0021A5, #FA4616);
-      border-radius: 999px; transition: width 0.2s ease;
+      width: 100%; height: 100%; background: #FA4616; transform: scaleX(0.05); transform-origin: left;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
   </style>
 </head>
 <body>
   <div class="ff-loader" id="ff-loader">
     <div class="ff-loader-title">Fixelead</div>
-    <div class="ff-loader-sub" id="ff-status">Loading FOCUS 100 μm Atlas &amp; 77-Atlas DBS Library…</div>
+    <div class="ff-loader-sub" id="ff-status">Loading atlases and MRI</div>
     <div class="ff-bar-wrap"><div class="ff-bar-fill" id="ff-bar"></div></div>
   </div>
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=19";
+    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=20";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");
@@ -86,8 +80,8 @@
             if (f.kind === "json") state[f.key] = await resp.json();
             else state[f.key] = new DataView(await resp.arrayBuffer());
             done++;
-            barEl.style.width = `${Math.round((done / files.length) * 100)}%`;
-            statusEl.textContent = `Loaded ${done} / ${files.length} Fixelead payloads…`;
+            barEl.style.transform = `scaleX(${done / files.length})`;
+            statusEl.textContent = `Loaded ${done} of ${files.length} files`;
           })
         );
 
@@ -161,7 +155,7 @@
         setTimeout(() => loaderEl.remove(), 400);
       } catch (err) {
         statusEl.textContent = `Failed to load Fixelead: ${err.message}`;
-        barEl.style.background = "#ef4444";
+        barEl.style.background = "#e5484d";
         console.error(err);
       }
     }

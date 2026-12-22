@@ -870,12 +870,14 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct", op
   const [ox, oy, oz] = [mniRefVol.affine[3], mniRefVol.affine[7], mniRefVol.affine[11]];
 
   // Ground-truth bilateral Dorsal Dentate Nucleus DBS electrodes in MNI space (with realistic C-marker rotation!)
+  // Suboccipital approach: the shaft leaves the tip toward the posterior, inferior and lateral skull.
   const leadDefs = [
-    { tip: [-13.8, -58.6, -34.7], dir: [0.1392, 0.2563, 0.9565], ringDeg: 75, arcDeg: 8, rotDeg: 35, markerDist: 10.75 },
-    { tip: [15.0, -58.7, -34.7], dir: [-0.1392, 0.2563, 0.9565], ringDeg: 75, arcDeg: -8, rotDeg: -28, markerDist: 10.75 },
+    { tip: [-13.8, -58.6, -34.7], ringDeg: -145, arcDeg: -20, rotDeg: 35, markerDist: 10.75 },
+    { tip: [15.0, -58.7, -34.7], ringDeg: -145, arcDeg: 20, rotDeg: -28, markerDist: 10.75 },
   ];
   for (const ld of leadDefs) {
     const b = leadOrthonormalBasis(ld.ringDeg, ld.arcDeg);
+    ld.dir = b.dir;
     const rr = (ld.rotDeg * Math.PI) / 180;
     ld.mDir = [
       Math.cos(rr) * b.u0[0] + Math.sin(rr) * b.v0[0],
@@ -911,8 +913,9 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct", op
             const py = vy - proj * ld.dir[1];
             const pz = vz - proj * ld.dir[2];
             const rad = Math.hypot(px, py, pz);
-            if (isCT && rad < 1.55) {
-              val = Math.max(val, 2900 - rad * 520);
+            if (isCT && rad < 2.4) {
+              // Metal clips at the 12-bit CT ceiling and blooms past the 1.27 mm shaft, so it survives 2 mm sampling
+              val = Math.max(val, Math.min(3071, 3071 - (rad - 1.45) * 2200));
             } else if (!isCT && rad < 1.9) {
               // Dark susceptibility signal void on post-op MRI
               val = val * Math.max(0.02, (rad / 1.9) ** 2 * 0.25);
@@ -939,6 +942,7 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct", op
   const postName = isCT ? "Demo_Native_Postop_CT.nii.gz" : "Demo_Native_Postop_MRI.nii.gz";
   const ctVol = buildVolumeObject(postName, [nx, ny, nz], [sx, sy, sz], new Float64Array(mniRefVol.affine), postData, "C");
   const groundTruth = {
+    leads: leadDefs.map(({ tip, dir, rotDeg }) => ({ tip, dir, rotDeg })),
     mniToNativeMriMat: trueMniToNativeMri,
     mriToCtMat: trueMriToPost,
     nonlinearAmpMm: nlAmp,

@@ -21,6 +21,8 @@ import {
   resampleToSubcortexGrid,
 } from "./pipeline.js";
 import { createQCInspector } from "./qc_inspector.js";
+import { atlasEntry, atlasRefs, citeLinks, createReferencesView, sourcesCard } from "./references.js";
+import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overlap_panel.js";
 import { sampleBox } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
 
@@ -311,6 +313,7 @@ function render({ model, el }) {
   let mriContrast = { brightness: 1.0, contrast: 1.35 };
   let atlasOpacity = 0.52;
   let tractsMode = "activated";
+  let overlapView = defaultOverlapView(); // show only the ROIs and tracts the VTA reaches
   let activeGroups = new Set([
     "Hyperdirect (Cortico-STN)",
     "Pallidothalamic & Forel",
@@ -341,6 +344,7 @@ function render({ model, el }) {
         <div id="fdbs-preset-host"></div>
         <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T slices</button>
         <button class="fdbs-btn fdbs-btn-qc" id="fdbs-open-qc" title="Open Fixelead Registration QC">Registration QC</button>
+        <button class="fdbs-btn" id="fdbs-open-refs" title="Papers, atlases and software behind Fixelead">References</button>
         <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Show or hide moving signals along the tracts">Signal effects</button>
         <div class="fdbs-export-wrap" id="fdbs-export-wrap">
           <button class="fdbs-btn fdbs-caret" id="fdbs-export-trigger" title="Export Atlas SVG, Scene PNG, QC SVG, CSV, JSON, Full PDF, or ZIP">Export</button>
@@ -418,6 +422,7 @@ function render({ model, el }) {
                 <button class="fdbs-tab" data-tab="localization">Leads</button>
                 <button class="fdbs-tab" data-tab="orientation">Orient</button>
                 <button class="fdbs-tab" data-tab="vta">VTA</button>
+                <button class="fdbs-tab" data-tab="overlap">Overlap</button>
                 <button class="fdbs-tab" data-tab="connectomics">Tracts</button>
                 <button class="fdbs-tab" data-tab="atlas">Atlas</button>
               </div>
@@ -1023,6 +1028,18 @@ function render({ model, el }) {
     return false;
   }
 
+  const atlasOf = (m) => m.atlas || "focus_2026";
+  const overlapKey = (m) => `${atlasOf(m)}|${m.id}`;
+  /** Whether the overlap view keeps this item: right atlas, right side, and the one picked if any. */
+  const overlapKeeps = (m) => visibleHemi[m.hemi] && !overlapView.hidden.has(atlasOf(m)) && (!overlapView.solo || overlapView.solo === overlapKey(m));
+  function applyStructVis() {
+    for (const e of structEntries) {
+      e.mesh.visible = overlapView.on
+        ? Boolean(overlapView.rois && e.overlap && overlapKeeps(e.meta))
+        : Boolean(visibleStructCodes.has(structKey(e.meta)) && visibleHemi[e.meta.hemi]);
+    }
+  }
+
   function filterVisibleToLeadContacts(onlySlug = null) {
     const cPts = getAllEnabledContactPts();
     if (!onlySlug) visibleStructCodes.clear();
@@ -1033,13 +1050,12 @@ function render({ model, el }) {
       const hit = structureContainsContacts(en, cPts);
       if (hit) {
         visibleStructCodes.add(k);
-        en.mesh.visible = visibleHemi[en.meta.hemi];
         hitCount++;
       } else {
         visibleStructCodes.delete(k);
-        en.mesh.visible = false;
       }
     }
+    applyStructVis();
     return hitCount;
   }
 
@@ -1069,7 +1085,7 @@ function render({ model, el }) {
       mesh.userData = { kind: "atlas", struct: s };
       const k = structKey(s);
       if (makeVisible) visibleStructCodes.add(k);
-      mesh.visible = visibleStructCodes.has(k) && visibleHemi[s.hemi];
+      mesh.visible = !overlapView.on && visibleStructCodes.has(k) && visibleHemi[s.hemi]; // the overlap view decides once overlaps are known
       atlasGroup.add(mesh);
       meshList.push(mesh);
       const entry = { meta: s, mesh, mat, pts };
@@ -1176,7 +1192,7 @@ function render({ model, el }) {
           const tList = tJson.tracts || [];
           tractsMeta.push(...tList);
           addTractsFromPack(tList, tBin, slug);
-          for (const t of tList) visibleTractGroups.add(t.group);
+          for (const t of tList) activeGroups.add(t.group);
         }
       }
       loadedAtlases.add(slug);
@@ -1217,6 +1233,9 @@ function render({ model, el }) {
     }
     for (let i = tractsMeta.length - 1; i >= 0; i--) {
       if (tractsMeta[i].atlas === slug) tractsMeta.splice(i, 1);
+    }
+    for (const g of [...activeGroups]) {
+      if (!tractsMeta.some((t) => t.group === g)) activeGroups.delete(g);
     }
     loadedAtlases.delete(slug);
     computeLocalizationAndConnectomics(true);
@@ -1793,10 +1812,10 @@ function render({ model, el }) {
   const vtaPending = (lead) => lead.enabled && !vtaErrors.has(lead.id) && vtaResults.get(lead.id)?.key !== vtaKey(lead);
 
   /** Current VTAs placed in MNI space. */
-  function vtaShapes() {
+  function vtaShapes(resultOf = (lead) => vtaResults.get(lead.id)) {
     const out = [];
     for (const lead of leads) {
-      const res = vtaResults.get(lead.id);
+      const res = resultOf(lead);
       if (!lead.enabled || !res || !res.mesh.positions.length) continue;
       const { quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
       const m = new THREE.Matrix4().makeRotationFromQuaternion(quat).elements;
@@ -1837,7 +1856,7 @@ function render({ model, el }) {
   }
 
   // With the VTA tab open the atlas and tracts step back so the VTA is readable.
-  function vtaFocused() { return activeTab === "vta" && vtaModel.focus; }
+  function vtaFocused() { return activeTab === "vta" && vtaModel.focus && !overlapView.on; }
 
   function rebuildVtaMeshes() {
     const focus = vtaFocused();
@@ -1947,6 +1966,121 @@ function render({ model, el }) {
   let lastTractHits = [];
   let syncTimer = null;
 
+  const boxesMeet = (bb, v) => [0, 1, 2].every((a) => bb[0][a] <= v.max[a] && bb[1][a] >= v.min[a]);
+
+  /** Sample points of a structure inside any of the given VTAs. */
+  function pointsInside(entry, near) {
+    const pts = entry.pts, nPts = entry.meta.nPts;
+    let inside = 0;
+    for (let i = 0; i < nPts; i++) {
+      for (const v of near) if (v.contains(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2])) { inside++; break; }
+    }
+    return inside;
+  }
+
+  /** Whether streamline `l` of a tract has a point inside any of the given VTAs. */
+  function lineHit(te, l, near) {
+    const nPts = te.meta.nPts, raw = te.raw, baseOff = l * nPts * 3;
+    for (let p = 0; p < nPts; p++) {
+      for (const v of near) {
+        if (v.contains(raw[baseOff + p * 3], raw[baseOff + p * 3 + 1], raw[baseOff + p * 3 + 2])) return true;
+      }
+    }
+    return false;
+  }
+
+  /** In the overlap view draw only the streamlines that are hit, unless the whole tract is wanted. */
+  function setDrawnLines(te) {
+    const only = overlapView.on && !overlapView.whole && te.activatedCount > 0;
+    if (!only) { if (te.geo.index) te.geo.setIndex(null); return; }
+    const per = (te.meta.nPts - 1) * 2, idx = new Uint32Array(te.activatedCount * per);
+    te.activatedLineIndices.forEach((l, k) => { for (let i = 0; i < per; i++) idx[k * per + i] = l * per + i; });
+    te.geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  }
+
+  /** Apply the current view to the scene without recomputing any overlap. */
+  function applyOverlapView() {
+    if (overlapView.solo) {
+      const hit = structEntries.some((e) => e.overlap && overlapKey(e.meta) === overlapView.solo) ||
+        tractEntries.some((te) => te.activatedCount > 0 && overlapKey(te.meta) === overlapView.solo);
+      if (!hit && !leads.some(vtaPending)) overlapView.solo = null; // it no longer overlaps
+    }
+    applyStructVis();
+    for (const te of tractEntries) {
+      const t = te.meta, inGroup = activeGroups.has(t.group) && visibleHemi[t.hemi];
+      te.lines.visible = overlapView.on
+        ? Boolean(overlapView.tracts && te.activatedCount > 0 && overlapKeeps(t))
+        : tractsMode === "activated" ? (inGroup && te.activatedCount > 0) : inGroup;
+      setDrawnLines(te);
+    }
+  }
+
+  // ---- Overlap of every VTA method, for the Overlap tab ----
+  let methodOverlap = { key: "", rows: [] };
+  let methodOverlapTimer = null, methodOverlapBusy = false;
+  const methodVtas = new Map(); // estimate per lead model, method and settings
+  const methodVtaKey = (lead, method) => JSON.stringify([lead.model, method, engineStim(lead, vtaModel)]);
+  const methodOverlapKey = () => JSON.stringify([
+    leads.filter((l) => l.enabled).map((l) => [methodVtaKey(l, ""), l.tip, l.ringDeg, l.arcDeg, l.rotDeg || 0]), [...loadedAtlases],
+  ]);
+
+  function scheduleMethodOverlap() {
+    clearTimeout(methodOverlapTimer);
+    if (activeTab !== "overlap") return;
+    const key = methodOverlapKey();
+    if (methodOverlap.key !== key) methodOverlap = { key, rows: [] };
+    if (methodOverlap.rows.length === OVERLAP_METHODS.length || !leads.some((l) => l.enabled)) return;
+    methodOverlapTimer = setTimeout(runMethodOverlap, 350);
+  }
+
+  async function runMethodOverlap() {
+    if (methodOverlapBusy) return; // the running pass starts the next one when it finishes
+    methodOverlapBusy = true;
+    const { key } = methodOverlap;
+    const current = () => activeTab === "overlap" && methodOverlapKey() === key;
+    const used = new Set();
+    try {
+      for (const { id } of OVERLAP_METHODS) {
+        if (methodOverlap.rows.some((r) => r.id === id)) continue;
+        let row;
+        try {
+          for (const lead of leads.filter((l) => l.enabled)) {
+            const k = methodVtaKey(lead, id);
+            used.add(k);
+            if (methodVtas.has(k)) continue;
+            // The axon model takes seconds, so it runs in the second worker and never holds up the displayed VTA.
+            const worker = id === "axon" ? (vtaCheckWorker ||= makeVtaWorker()) : (vtaWorker ||= makeVtaWorker());
+            methodVtas.set(k, await worker.run({ type: "estimate", spec: vtaSpec(lead), stim: engineStim(lead, vtaModel), method: id }));
+            if (!current()) return;
+          }
+          const shapes = vtaShapes((lead) => methodVtas.get(methodVtaKey(lead, id)));
+          const hits = [];
+          for (const e of structEntries) {
+            const near = shapes.filter((v) => boxesMeet(e.meta.bbox, v));
+            if (near.length && pointsInside(e, near) > 0) hits.push({ m: e.meta, roi: true });
+          }
+          for (const te of tractEntries) {
+            const near = shapes.filter((v) => boxesMeet(te.meta.bbox, v));
+            if (!near.length) continue;
+            for (let l = 0; l < te.meta.nLines; l++) if (lineHit(te, l, near)) { hits.push({ m: te.meta, roi: false }); break; }
+          }
+          row = { id, volume: shapes.reduce((a, v) => a + v.result.volume, 0), hits };
+        } catch (err) {
+          console.error("[Fixelead] Overlap for a VTA method failed", id, err);
+          row = { id, volume: 0, hits: [], error: err.message };
+        }
+        if (!current()) return;
+        methodOverlap.rows.push(row);
+        onVtaUpdated?.();
+        await new Promise((r) => setTimeout(r)); // keep the view responsive between methods
+      }
+      for (const k of methodVtas.keys()) if (!used.has(k)) methodVtas.delete(k);
+    } finally {
+      methodOverlapBusy = false;
+      if (!current()) scheduleMethodOverlap();
+    }
+  }
+
   function computeLocalizationAndConnectomics(syncToPython = false) {
     const t0 = performance.now();
     const shapes = vtaShapes();
@@ -1954,23 +2088,20 @@ function render({ model, el }) {
     // 1. Structure VTA Overlaps
     const overlaps = [];
     const totalVtaVol = shapes.reduce((acc, v) => acc + v.result.volume, 0) || 1;
-    const boxesMeet = (bb, v) => [0, 1, 2].every((a) => bb[0][a] <= v.max[a] && bb[1][a] >= v.min[a]);
     for (const entry of structEntries) {
       const s = entry.meta;
+      entry.overlap = null;
       const near = shapes.filter((v) => boxesMeet(s.bbox, v));
       if (!near.length) continue;
       const minDist = Math.min(...near.map((v) => Math.hypot(s.centroid[0] - v.center[0], s.centroid[1] - v.center[1], s.centroid[2] - v.center[2])));
 
-      const pts = entry.pts;
       const nPts = s.nPts;
-      let inside = 0;
-      for (let i = 0; i < nPts; i++) {
-        for (const v of near) if (v.contains(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2])) { inside++; break; }
-      }
+      const inside = pointsInside(entry, near);
       if (inside > 0) {
         const structPct = (inside / nPts) * 100;
         const overlapMm3 = (inside / nPts) * s.volumeMm3;
         const vtaPct = Math.min(100, (overlapMm3 / totalVtaVol) * 100);
+        entry.overlap = { mm3: overlapMm3, structPct, vtaPct };
         overlaps.push({
           id: s.id, code: s.code, name: s.name, hemi: s.hemi, color: s.color,
           overlapMm3: Math.round(overlapMm3 * 100) / 100,
@@ -1987,13 +2118,11 @@ function render({ model, el }) {
     const tractHits = [];
     for (const te of tractEntries) {
       const t = te.meta;
-      const inGroup = activeGroups.has(t.group) && visibleHemi[t.hemi];
       const near = shapes.filter((v) => boxesMeet(t.bbox, v));
       const bboxHit = near.length > 0;
 
       const nLines = t.nLines;
       const nPts = t.nPts;
-      const raw = te.raw;
       const colArr = te.colAttr.array;
       const bc = te.baseColor;
       const actLines = [];
@@ -2001,14 +2130,7 @@ function render({ model, el }) {
       if (bboxHit) {
         let w = 0;
         for (let l = 0; l < nLines; l++) {
-          const baseOff = l * nPts * 3;
-          let hit = false;
-          for (let p = 0; p < nPts; p++) {
-            for (const v of near) {
-              if (v.contains(raw[baseOff + p * 3], raw[baseOff + p * 3 + 1], raw[baseOff + p * 3 + 2])) { hit = true; break; }
-            }
-            if (hit) break;
-          }
+          const hit = lineHit(te, l, near);
           if (hit) actLines.push(l);
           const r = hit ? Math.min(1, bc.r * 1.15 + 0.22) : bc.r * 0.25;
           const g = hit ? Math.min(1, bc.g * 1.15 + 0.22) : bc.g * 0.25;
@@ -2029,7 +2151,6 @@ function render({ model, el }) {
       te.activatedLineIndices = actLines;
       te.activatedCount = actLines.length;
       te.activatedPct = Math.round((actLines.length / nLines) * 1000) / 10;
-      te.lines.visible = tractsMode === "activated" ? (inGroup && actLines.length > 0) : inGroup;
 
       if (actLines.length > 0) {
         tractHits.push({
@@ -2041,6 +2162,7 @@ function render({ model, el }) {
     tractHits.sort((a, b) => b.activatedPct - a.activatedPct);
     lastTractHits = tractHits;
 
+    applyOverlapView();
     rebuildPulseFX();
 
     const dt = (performance.now() - t0).toFixed(1);
@@ -2077,6 +2199,9 @@ function render({ model, el }) {
   }
 
   let qcInspector = null;
+  let referencesView = null;
+  const openReferences = (section) => referencesView?.open(section);
+  const loadedAtlasSources = (keep = () => true) => atlasCatalog.filter((a) => (a.slug === "focus_2026" || loadedAtlases.has(a.slug)) && keep(a)).map((a) => atlasEntry(a.slug, a.name));
 
   function syncContactAnnotationsToLeads() {
     for (const ann of annotations) {
@@ -2123,12 +2248,24 @@ function render({ model, el }) {
     if (qcInspector) qcInspector.refreshIfOpen();
     requestVta();
     scheduleVtaCheck();
+    scheduleMethodOverlap();
   }
 
   // ---- Sidebar Rendering ----
   function renderSidebar() {
     tabBody.innerHTML = "";
     onVtaUpdated = null;
+
+    if (overlapView.on && ["atlas", "connectomics"].includes(activeTab)) {
+      const note = document.createElement("div");
+      note.className = "fdbs-card";
+      note.innerHTML = `<div class="fdbs-note">The overlap view is on, so the scene shows only what the VTA reaches. The selections below apply again when it is off.</div><button class="fdbs-btn">Turn off overlap view</button>`;
+      note.querySelector("button").addEventListener("click", () => {
+        overlapView.on = false; overlapView.solo = null;
+        applyOverlapView(); rebuildPulseFX(); rebuildVtaMeshes(); renderSidebar();
+      });
+      tabBody.appendChild(note);
+    }
 
     if (activeTab === "patient") {
       const hasWebGPU = typeof navigator !== "undefined" && !!navigator.gpu;
@@ -2302,6 +2439,7 @@ function render({ model, el }) {
         <button class="fdbs-btn" id="w-reset">Reset Mini-WarpDrive</button>
       `;
       tabBody.appendChild(qcCard);
+      tabBody.appendChild(sourcesCard([...new Set([patient.coregEngine, patient.normEngine, "leadfit", "warpdrive", "mni"])], "registration", openReferences));
 
       const setLog = (msg) => {
         patient.statusLog = msg;
@@ -2803,6 +2941,7 @@ function render({ model, el }) {
       ovCard.className = "fdbs-card";
       ovCard.innerHTML = `<div class="fdbs-card-title"><span>Structures in the VTA</span><span id="fdbs-ov-n"></span></div><div id="fdbs-ov-list"></div>`;
       tabBody.appendChild(ovCard);
+      tabBody.appendChild(sourcesCard([...loadedAtlasSources(), "o_leads"], "atlases", openReferences));
       const ovList = ovCard.querySelector("#fdbs-ov-list");
 
       const fillOverlapList = () => {
@@ -2898,7 +3037,7 @@ function render({ model, el }) {
     } else if (activeTab === "vta") {
       const lead = leads[activeLeadIdx] || leads[0];
       onVtaUpdated = renderVtaPanel(tabBody, {
-        lead, leads, activeLeadIdx, spec: vtaSpec(lead), model: vtaModel, benchmark: vtaBenchmark,
+        lead, leads, activeLeadIdx, spec: vtaSpec(lead), model: vtaModel, benchmark: vtaBenchmark, overlapOn: overlapView.on,
         select: createGlassySelect,
         result: () => (lead.enabled ? vtaResults.get(lead.id) : null),
         pending: () => vtaPending(lead),
@@ -2920,6 +3059,34 @@ function render({ model, el }) {
         },
       });
       scheduleVtaCheck();
+
+    } else if (activeTab === "overlap") {
+      const nameOf = (slug) => atlasCatalog.find((a) => a.slug === slug)?.name || slug;
+      const shown = (m) => visibleHemi[m.hemi] && !overlapView.hidden.has(atlasOf(m));
+      const base = (m) => ({ key: overlapKey(m), atlas: atlasOf(m), atlasName: nameOf(atlasOf(m)), name: m.name, hemi: { lh: "left", rh: "right" }[m.hemi] || "", color: m.color });
+      const keepScroll = (fn) => { const top = tabBody.scrollTop; fn(); tabBody.scrollTop = top; };
+      onVtaUpdated = renderOverlapPanel(tabBody, {
+        view: overlapView,
+        select: createGlassySelect,
+        method: () => vtaModel.method,
+        atlases: () => [...loadedAtlases].map((slug) => ({ slug, name: nameOf(slug) })),
+        hasLead: () => leads.some((l) => l.enabled),
+        pending: () => leads.some(vtaPending),
+        error: () => leads.some((l) => l.enabled && vtaErrors.has(l.id)),
+        rois: () => structEntries.filter((e) => e.overlap && visibleHemi[e.meta.hemi]).sort((a, b) => b.overlap.mm3 - a.overlap.mm3)
+          .map((e) => ({ ...base(e.meta), name: e.meta.name || e.meta.code, pct: e.overlap.structPct, value: `${e.overlap.structPct.toFixed(1)}% · ${e.overlap.mm3.toFixed(1)} mm³` })),
+        tracts: () => tractEntries.filter((te) => te.activatedCount > 0 && visibleHemi[te.meta.hemi]).sort((a, b) => b.activatedPct - a.activatedPct)
+          .map((te) => ({ ...base(te.meta), pct: te.activatedPct, value: `${te.activatedPct}%` })),
+        byMethod: () => (methodOverlap.key === methodOverlapKey() ? methodOverlap.rows : []).map((r) => {
+          const hits = r.hits.filter((h) => shown(h.m));
+          return { id: r.id, volume: r.volume, error: r.error, keys: new Set(hits.map((h) => overlapKey(h.m))), nRois: hits.filter((h) => h.roi).length, nTracts: hits.filter((h) => !h.roi).length };
+        }),
+        onMethod: (id) => { vtaModel.method = id; updateAll(true); keepScroll(renderSidebar); },
+        onView: () => { applyOverlapView(); rebuildPulseFX(); },
+        onMoreAtlases: () => root.querySelector('.fdbs-tab[data-tab="atlas"]').click(),
+      });
+      tabBody.appendChild(sourcesCard(loadedAtlasSources((a) => !overlapView.hidden.has(a.slug)), "atlases", openReferences));
+      scheduleMethodOverlap();
 
     } else if (activeTab === "orientation") {
       const lead = leads[activeLeadIdx] || leads[0];
@@ -3082,6 +3249,7 @@ function render({ model, el }) {
         <div class="fdbs-log" id="o-log">${orientState.status}</div>
       `;
       tabBody.appendChild(vizCard);
+      if (orientState.method !== "manual") tabBody.appendChild(sourcesCard([orientState.method], "orientation", openReferences));
 
       // Draw the interactive Polar QC / Perpendicular CT Marker Canvas
       const polarCanvas = vizCard.querySelector("#o-polar-canvas");
@@ -3435,7 +3603,7 @@ function render({ model, el }) {
       const modeCard = document.createElement("div");
       modeCard.className = "fdbs-card";
       modeCard.innerHTML = `
-        <div class="fdbs-card-title"><span>Fiber filtering</span><span>154 tracts</span></div>
+        <div class="fdbs-card-title"><span>Fiber filtering</span><span>${tractsMeta.length} tracts</span></div>
         <div class="fdbs-row">
           <button class="fdbs-btn ${tractsMode === "activated" ? "active" : ""}" id="tm-act" style="flex:1;">Activated only</button>
           <button class="fdbs-btn ${tractsMode === "all" ? "active" : ""}" id="tm-all" style="flex:1;">All selected</button>
@@ -3460,6 +3628,7 @@ function render({ model, el }) {
         <div id="fdbs-tr-hits"></div>
       `;
       tabBody.appendChild(hitsCard);
+      tabBody.appendChild(sourcesCard(loadedAtlasSources((a) => a.nTracts > 0), "tracts", openReferences));
       const hitsList = hitsCard.querySelector("#fdbs-tr-hits");
 
       const fillHits = () => {
@@ -3526,15 +3695,16 @@ function render({ model, el }) {
         const cats = ["All", "Subcortex & Basal Ganglia", "Thalamus", "Cerebellum & Ataxia", "Brainstem & Arousal", "Sweetspots & Networks", "Cortex, Limbic & Tracts"];
         const catShort = { "All": "All", "Subcortex & Basal Ganglia": "Subcortex", "Thalamus": "Thalamus", "Cerebellum & Ataxia": "Cerebellum", "Brainstem & Arousal": "Brainstem", "Sweetspots & Networks": "Sweetspots", "Cortex, Limbic & Tracts": "Cortex/Tracts" };
         libCard.innerHTML = `
-          <div class="fdbs-card-title"><span>Atlas library</span><span>${atlasCatalog.length} atlases</span></div>
+          <div class="fdbs-card-title"><span>Atlas library</span><button class="fdbs-btn fdbs-btn-sm" id="fdbs-lib-refs">All references</button></div>
           <div style="display:flex;flex-wrap:wrap;gap:4px;">
             ${cats.map((c) => `<button class="fdbs-btn fdbs-btn-sm ${atlasCatFilter === c ? "active" : ""}" data-acat="${c}">${catShort[c]}</button>`).join("")}
           </div>
-          <input type="text" class="fdbs-search" id="fdbs-lib-search" placeholder="Search atlases" value="${atlasLibSearch}"/>
+          <input type="text" class="fdbs-search" id="fdbs-lib-search" placeholder="Search ${atlasCatalog.length} atlases" value="${atlasLibSearch}"/>
           <div class="fdbs-list" id="fdbs-lib-list" style="max-height:210px;"></div>
         `;
         tabBody.appendChild(libCard);
 
+        libCard.querySelector("#fdbs-lib-refs").addEventListener("click", () => openReferences("atlases"));
         const libListEl = libCard.querySelector("#fdbs-lib-list");
         const renderLib = (q = atlasLibSearch) => {
           const ql = q.trim().toLowerCase();
@@ -3552,6 +3722,7 @@ function render({ model, el }) {
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${a.name}">${a.name}</div>
                   <div class="fdbs-note">${a.nStructures} structures${a.nTracts ? ` · ${a.nTracts} tracts` : ""} · ${szLabel}</div>
+                  <div class="fdbs-note">${citeLinks(atlasRefs(a.slug))}</div>
                 </div>
                 ${a.slug === "focus_2026"
                   ? `<span class="fdbs-note">Default</span>`
@@ -3602,9 +3773,7 @@ function render({ model, el }) {
       const uniqueStructs = [...uniqueMap.values()].sort((a, b) => (a.atlas || "").localeCompare(b.atlas || "") || a.zone.localeCompare(b.zone) || a.code.localeCompare(b.code));
       const structListEl = listCard.querySelector("#fdbs-struct-list");
 
-      const applyVis = () => {
-        for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(structKey(e.meta)) && visibleHemi[e.meta.hemi];
-      };
+      const applyVis = applyStructVis;
 
       const renderList = (q = "") => {
         const ql = q.trim().toLowerCase();
@@ -3667,8 +3836,8 @@ function render({ model, el }) {
       optCard.querySelector("#fdbs-show-all-rois").addEventListener("click", () => {
         for (const en of structEntries) {
           visibleStructCodes.add(structKey(en.meta));
-          en.mesh.visible = visibleHemi[en.meta.hemi];
         }
+        applyStructVis();
         atlasFilterStatus = `Showing all <b>${structEntries.length}</b> loaded ROIs.`;
         renderSidebar();
       });
@@ -3709,7 +3878,7 @@ function render({ model, el }) {
       const t = te.meta;
       const nPts = t.nPts;
       const raw = te.raw;
-      const lineIndices = tractsMode === "activated"
+      const lineIndices = tractsMode === "activated" || (overlapView.on && !overlapView.whole)
         ? te.activatedLineIndices
         : Array.from({ length: t.nLines }, (_, i) => i);
       if (lineIndices.length === 0) continue;
@@ -4919,7 +5088,7 @@ function render({ model, el }) {
     leads.forEach(normalizeActiveContacts);
     activeLeadIdx = 0;
     visibleStructCodes = new Set(p.structures);
-    for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(structKey(e.meta)) && visibleHemi[e.meta.hemi];
+    applyStructVis();
     const c = getActiveLeadCentroid(leads[0]);
     slicePos = { x: c[0], y: c[1], z: c[2] };
     camera.position.set(...p.cam);
@@ -4942,6 +5111,9 @@ function render({ model, el }) {
   root.querySelector("#fdbs-open-qc")?.addEventListener("click", () => {
     qcInspector.open("coreg");
   });
+
+  referencesView = createReferencesView({ root, getCatalog: () => atlasCatalog });
+  root.querySelector("#fdbs-open-refs").addEventListener("click", () => openReferences());
 
   root.querySelector("#fdbs-toggle-2d").addEventListener("click", (e) => {
     showSlices2D = !showSlices2D;
@@ -5096,6 +5268,7 @@ function render({ model, el }) {
         mriContrast: { ...mriContrast },
         atlasOpacity,
         tractsMode,
+        overlap: { ...overlapView, hidden: [...overlapView.hidden], solo: null },
         activeGroups: [...activeGroups],
         visibleStructCodes: [...visibleStructCodes],
         visibleHemi: { ...visibleHemi },
@@ -5229,12 +5402,13 @@ function render({ model, el }) {
         if (s.view.slicePos) slicePos = { ...s.view.slicePos };
         if (s.view.mriContrast) mriContrast = { ...s.view.mriContrast };
         if (typeof s.view.atlasOpacity === "number") atlasOpacity = s.view.atlasOpacity;
+        overlapView = { ...defaultOverlapView(), ...(s.view.overlap || {}), hidden: new Set(s.view.overlap?.hidden || []) };
         if (s.view.tractsMode) tractsMode = s.view.tractsMode;
         if (Array.isArray(s.view.activeGroups)) activeGroups = new Set(s.view.activeGroups);
         if (s.view.visibleHemi) visibleHemi = { ...s.view.visibleHemi };
         if (Array.isArray(s.view.visibleStructCodes)) {
           visibleStructCodes = new Set(s.view.visibleStructCodes);
-          for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(e.meta.code) && visibleHemi[e.meta.hemi];
+          applyStructVis();
         }
       }
 
@@ -5352,6 +5526,7 @@ function render({ model, el }) {
     showSlices3D = { axial: false, coronal: false, sagittal: false };
     ["#fdbs-3d-ax", "#fdbs-3d-cor", "#fdbs-3d-sag"].forEach((id) => root.querySelector(id).classList.remove("active"));
 
+    overlapView = defaultOverlapView();
     const defKey = "PD — STN (Bilateral)";
     presetSel.value = defKey;
     const p = CLINICAL_PRESETS[defKey];
@@ -5359,7 +5534,7 @@ function render({ model, el }) {
     leads.forEach(normalizeActiveContacts);
     activeLeadIdx = 0;
     visibleStructCodes = new Set(p.structures);
-    for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(e.meta.code) && visibleHemi[e.meta.hemi];
+    applyStructVis();
     const c = getActiveLeadCentroid(leads[0]);
     slicePos = { x: c[0], y: c[1], z: c[2] };
     camera.position.set(...p.cam);

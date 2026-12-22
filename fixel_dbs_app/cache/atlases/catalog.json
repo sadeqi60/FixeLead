@@ -692,6 +692,51 @@
       "nTracts": 0,
       "sizeKB": 1159.8,
       "defaultLoaded": false
+    },
+    {
+      "slug": "hcp1065_tracts_yeh_2022",
+      "name": "HCP1065 Tractography Atlas (Yeh 2022)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 0,
+      "nTracts": 87,
+      "sizeKB": 1929.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "linc_subcortical_pathways_maffei_2026",
+      "name": "LINC Subcortical Pathways (Maffei 2026)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 0,
+      "nTracts": 88,
+      "sizeKB": 1438.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "deep_white_matter_chauvel_2022",
+      "name": "Deep White Matter Atlas (Chauvel 2022)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 0,
+      "nTracts": 39,
+      "sizeKB": 1220.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "enigma_symmetric_tracts_bagari_2026",
+      "name": "ENIGMA Symmetric Tracts (Ba Gari 2026)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 0,
+      "nTracts": 65,
+      "sizeKB": 1616.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "org_fiber_clustering_zhang_2018",
+      "name": "ORG Fiber Clustering Atlas (Zhang 2018)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 0,
+      "nTracts": 74,
+      "sizeKB": 1965.4,
+      "defaultLoaded": false
     }
   ]
 }

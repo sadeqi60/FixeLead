@@ -135,7 +135,7 @@ export function renderVtaPanel(host, api) {
       <div><span class="fdbs-note">Threshold</span><span class="fdbs-math" id="vt-thr">–</span></div>
     </div>
     ${model.method === "original" ? slider("r<sub>VTA</sub> (mm)", "vt-r", 0.8, 5.5, 0.1, lead.vtaRadiusMm, `${lead.vtaRadiusMm.toFixed(1)} mm`) : ""}
-    <label class="fdbs-item-check"><input type="checkbox" id="vt-focus" ${model.focus ? "checked" : ""}/> Dim the atlas and hide tracts on this tab</label>
+    <label class="fdbs-item-check"><input type="checkbox" id="vt-focus" ${model.focus && !api.overlapOn ? "checked" : ""} ${api.overlapOn ? "disabled" : ""}/> ${api.overlapOn ? "The overlap view is on, so overlapping tracts stay visible" : "Dim the atlas and hide tracts on this tab"}</label>
     ${slider("Fiber (µm)", "vt-d", 2, 5, 0.5, model.diamUm, `${model.diamUm.toFixed(1)} µm`)}
     <div class="fdbs-note">Fiber diameter sets which axons count as activated. Smaller fibers need a stronger field, so the VTA shrinks.</div>
     <div class="fdbs-note" id="vt-warn" style="color:var(--warn);"></div>

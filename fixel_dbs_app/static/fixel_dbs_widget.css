@@ -513,7 +513,7 @@
 
 .fdbs-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
 }
@@ -678,6 +678,43 @@
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
+}
+
+/* Anode: outlined, so polarity never rests on color alone */
+.fdbs-root .fdbs-pill.anode {
+  background: var(--raised);
+  border-color: var(--text);
+}
+
+/* VTA section */
+.fdbs-vta-read {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.fdbs-vta-read > div,
+.fdbs-vta-src {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fdbs-vta-src {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.fdbs-vta-src > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.fdbs-vta-src a {
+  color: var(--accent-text);
+  white-space: nowrap;
 }
 
 /* Bars for localization and connectomics */
@@ -873,6 +910,8 @@
 
 .fdbs-cmp .good { color: var(--ok); }
 .fdbs-cmp .mid { color: var(--warn); }
+.fdbs-cmp .low { color: var(--bad); }
+.fdbs-cmp tr[aria-current] td:first-child { font-weight: 500; box-shadow: inset 2px 0 0 var(--accent); }
 
 /* Menus */
 .fdbs-export-wrap {

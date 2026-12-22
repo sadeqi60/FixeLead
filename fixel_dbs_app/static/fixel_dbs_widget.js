@@ -21,6 +21,8 @@ import {
   resampleToSubcortexGrid,
 } from "./pipeline.js";
 import { createQCInspector } from "./qc_inspector.js";
+import { sampleBox } from "./vta_engine.js";
+import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
 
 const LEAD_MODELS = {
   "Boston Vercise Cartesia (1-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
@@ -182,37 +184,8 @@ function normalizeActiveContacts(lead) {
     if (act.length === 0 && list.length > 0) act = [list[0].id];
   }
   lead.activeContacts = act;
+  if (Array.isArray(lead.stim?.anodes)) lead.stim.anodes = lead.stim.anodes.filter((id) => validIds.has(id) && !act.includes(id));
   return act;
-}
-
-function getActiveVTALobes(leads) {
-  const lobes = [];
-  for (const lead of leads) {
-    if (!lead.enabled) continue;
-    const activeSet = new Set(normalizeActiveContacts(lead));
-    const { list } = getLeadContacts(lead);
-    const activeItems = list.filter((c) => activeSet.has(c.id));
-    // Split/scale radius gracefully when multiple contacts are active
-    const nAct = activeItems.length || 1;
-    const scaleFactor = nAct === 1 ? 1.0 : Math.max(0.72, 1 / Math.pow(nAct, 0.22));
-    for (const c of activeItems) {
-      const r = lead.vtaRadiusMm * (c.isSegment ? 0.82 : 1.0) * scaleFactor;
-      const steer = c.isSegment ? r * 0.42 : 0;
-      lobes.push({
-        leadId: lead.id,
-        contactId: c.id,
-        color: lead.color,
-        center: [
-          c.center[0] + c.steerDir[0] * steer,
-          c.center[1] + c.steerDir[1] * steer,
-          c.center[2] + c.steerDir[2] * steer,
-        ],
-        r,
-        r2: r * r,
-      });
-    }
-  }
-  return lobes;
 }
 
 function ampToVtaRadius(ma) {
@@ -314,6 +287,10 @@ function render({ model, el }) {
 
   let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
   leads.forEach(normalizeActiveContacts);
+
+  let vtaModel = { ...DEFAULT_VTA_MODEL };
+  let vtaBenchmark = null;
+  let onVtaUpdated = null; // refreshes the open tab when a new VTA or accuracy check arrives
 
   let activeLeadIdx = 0;
   let selectedContactId = null;
@@ -440,6 +417,7 @@ function render({ model, el }) {
                 <button class="fdbs-tab active" data-tab="patient">Patient</button>
                 <button class="fdbs-tab" data-tab="localization">Leads</button>
                 <button class="fdbs-tab" data-tab="orientation">Orient</button>
+                <button class="fdbs-tab" data-tab="vta">VTA</button>
                 <button class="fdbs-tab" data-tab="connectomics">Tracts</button>
                 <button class="fdbs-tab" data-tab="atlas">Atlas</button>
               </div>
@@ -1291,19 +1269,26 @@ function render({ model, el }) {
     }
     pulseGeo.setDrawRange(0, pulseBindings.length);
 
-    // 2. Rebuild concentric E-field ripple shells around active VTA lobes
+    // 2. Rebuild concentric E-field ripple shells around each VTA
     for (const rm of rippleMeshes) {
       fxGroup.remove(rm.mesh);
       rm.mesh.geometry.dispose();
       rm.mesh.material.dispose();
     }
     rippleMeshes = [];
-    const lobes = getActiveVTALobes(leads);
-    for (const lobe of lobes) {
+    for (const vta of vtaShapes()) {
+      const c = vta.center;
+      const src = vta.worldPositions;
+      const rel = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i += 3) {
+        rel[i] = src[i] - c[0]; rel[i + 1] = src[i + 1] - c[1]; rel[i + 2] = src[i + 2] - c[2];
+      }
       for (let k = 0; k < 2; k++) {
-        const g = new THREE.SphereGeometry(1, 22, 16);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.BufferAttribute(rel, 3));
+        g.setIndex(new THREE.BufferAttribute(vta.result.mesh.indices, 1));
         const m = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(lobe.color),
+          color: new THREE.Color(vta.lead.color),
           transparent: true,
           opacity: 0.25,
           wireframe: false,
@@ -1312,16 +1297,16 @@ function render({ model, el }) {
           depthWrite: false,
         });
         const mesh = new THREE.Mesh(g, m);
-        mesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
+        mesh.position.set(c[0], c[1], c[2]);
         fxGroup.add(mesh);
-        rippleMeshes.push({ mesh, baseR: lobe.r, phase: k * 0.5 });
+        rippleMeshes.push({ mesh, baseR: 1, phase: k * 0.5 });
       }
     }
   }
 
   function updatePulseFX(dtSec) {
-    fxGroup.visible = signalFxOn;
-    if (!signalFxOn) return;
+    fxGroup.visible = signalFxOn && !vtaFocused();
+    if (!fxGroup.visible) return;
 
     // Advance action-potential particles along recruited streamlines
     const pArr = pulseGeo.attributes.position.array;
@@ -1538,7 +1523,7 @@ function render({ model, el }) {
     }
 
     if (!showSlices2D) return;
-    const lobes = getActiveVTALobes(leads);
+    const shapes = vtaShapes();
 
     const draw2D = (canvas, w, h, srcBuf, crossU, crossV, planeType) => {
       if (canvas.width !== w || canvas.height !== h) {
@@ -1562,36 +1547,40 @@ function render({ model, el }) {
       ctx.fillRect(0, 0, w, h);
       ctx.putImageData(imgData, shiftU, shiftV);
 
-      for (const lobe of lobes) {
-        const c = lobe.center;
-        const r = lobe.r;
-        let distPlane = 0, u = 0, v = 0, spU = 1, spV = 1;
-        if (planeType === "ax") {
-          distPlane = Math.abs(c[2] - slicePos.z);
-          u = (c[0] - mriOrig[0]) / mriSp[0];
-          v = h - 1 - (c[1] - mriOrig[1]) / mriSp[1];
-          spU = mriSp[0]; spV = mriSp[1];
-        } else if (planeType === "cor") {
-          distPlane = Math.abs(c[1] - slicePos.y);
-          u = (c[0] - mriOrig[0]) / mriSp[0];
-          v = h - 1 - (c[2] - mriOrig[2]) / mriSp[2];
-          spU = mriSp[0]; spV = mriSp[2];
-        } else {
-          distPlane = Math.abs(c[0] - slicePos.x);
-          u = (c[1] - mriOrig[1]) / mriSp[1];
-          v = h - 1 - (c[2] - mriOrig[2]) / mriSp[2];
-          spU = mriSp[1]; spV = mriSp[2];
+      // Outline of each VTA where its surface crosses this slice
+      const [aU, aV, aN] = planeType === "ax" ? [0, 1, 2] : planeType === "cor" ? [0, 2, 1] : [1, 2, 0];
+      const level = [slicePos.x, slicePos.y, slicePos.z][aN];
+      const toU = (x) => (x - mriOrig[aU]) / mriSp[aU] + shiftU;
+      const toV = (y) => h - 1 - (y - mriOrig[aV]) / mriSp[aV] + shiftV;
+      for (const vta of shapes) {
+        if (level <= vta.min[aN] || level >= vta.max[aN]) continue;
+        const P = vta.worldPositions, I = vta.result.mesh.indices;
+        ctx.fillStyle = vta.lead.color + "44";
+        const u0 = Math.floor(toU(vta.min[aU])), u1 = Math.ceil(toU(vta.max[aU]));
+        const v0 = Math.floor(toV(vta.max[aV])), v1 = Math.ceil(toV(vta.min[aV]));
+        const q = [0, 0, 0];
+        q[aN] = level;
+        for (let v = v0; v < v1; v += 0.5) for (let u = u0; u < u1; u += 0.5) {
+          q[aU] = mriOrig[aU] + (u + 0.25 - shiftU) * mriSp[aU];
+          q[aV] = mriOrig[aV] + (h - 1 - (v + 0.25 - shiftV)) * mriSp[aV];
+          if (vta.contains(q[0], q[1], q[2])) ctx.fillRect(u, v, 0.5, 0.5);
         }
-        if (distPlane < r) {
-          const rSlice = Math.sqrt(r * r - distPlane * distPlane);
-          ctx.beginPath();
-          ctx.ellipse(u + shiftU, v + shiftV, rSlice / spU, rSlice / spV, 0, 0, Math.PI * 2);
-          ctx.fillStyle = lobe.color + "44";
-          ctx.fill();
-          ctx.strokeStyle = lobe.color;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
+        ctx.strokeStyle = vta.lead.color;
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        for (let t = 0; t < I.length; t += 3) {
+          const cut = [];
+          for (let e = 0; e < 3; e++) {
+            const a = 3 * I[t + e], b = 3 * I[t + ((e + 1) % 3)];
+            const da = P[a + aN] - level, db = P[b + aN] - level;
+            if (da > 0 === db > 0) continue;
+            const f = da / (da - db);
+            cut.push(toU(P[a + aU] + f * (P[b + aU] - P[a + aU])), toV(P[a + aV] + f * (P[b + aV] - P[a + aV])));
+          }
+          if (cut.length === 4) { ctx.moveTo(cut[0], cut[1]); ctx.lineTo(cut[2], cut[3]); }
         }
+        ctx.stroke();
       }
 
       const cx = crossU + shiftU;
@@ -1671,6 +1660,7 @@ function render({ model, el }) {
     leads.forEach((lead, lIdx) => {
       if (!lead.enabled) return;
       const activeSet = new Set(normalizeActiveContacts(lead));
+      const anodeSet = new Set(ensureStim(lead).anodes);
       const { list, dir, quat, spec } = getLeadContacts(lead);
 
       // Lead insulating shaft (44 mm)
@@ -1723,9 +1713,9 @@ function render({ model, el }) {
           ? new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 16, 1, false, c.angleStart, c.angleLen)
           : new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 24);
         const cMat = new THREE.MeshPhongMaterial({
-          color: isActive ? new THREE.Color(lead.color) : 0x334155,
-          emissive: isActive ? new THREE.Color(lead.color) : 0x000000,
-          emissiveIntensity: isActive ? 0.9 : 0,
+          color: isActive ? new THREE.Color(lead.color) : anodeSet.has(c.id) ? 0xf1f1f3 : 0x334155,
+          emissive: isActive ? new THREE.Color(lead.color) : anodeSet.has(c.id) ? 0xf1f1f3 : 0x000000,
+          emissiveIntensity: isActive ? 0.9 : anodeSet.has(c.id) ? 0.5 : 0,
           shininess: 130,
           side: THREE.DoubleSide,
         });
@@ -1756,33 +1746,200 @@ function render({ model, el }) {
       }
     });
 
-    // Render multi-lobe VTA spheres
-    const lobes = getActiveVTALobes(leads);
-    for (const lobe of lobes) {
-      const vtaGeo = new THREE.SphereGeometry(lobe.r, 26, 18);
-      const vtaMat = new THREE.MeshPhongMaterial({
-        color: new THREE.Color(lobe.color),
-        emissive: new THREE.Color(lobe.color),
-        emissiveIntensity: 0.32,
-        transparent: true,
-        opacity: 0.24,
-        depthWrite: false,
-      });
-      const vtaMesh = new THREE.Mesh(vtaGeo, vtaMat);
-      vtaMesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
-      leadsGroup.add(vtaMesh);
+    rebuildVtaMeshes();
+  }
 
-      const wireMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(lobe.color),
-        wireframe: true,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
+  // ---- Volume of tissue activated ----
+  // Estimates arrive from a worker in the lead's own frame, so moving a lead only changes the transform and
+  // needs no new solve. `vtaResults` holds the last estimate per lead with the settings it was made for.
+  const vtaGroup = new THREE.Group();
+  scene.add(vtaGroup);
+  const vtaResults = new Map();
+  const vtaWanted = new Map(); // lead id -> key of the estimate now needed
+  const vtaErrors = new Map();
+  let vtaBusy = false;
+  let vtaCheck = { key: "", rows: null, progress: null, mesh: null, error: null };
+  let vtaCheckTimer = null;
+  let vtaCheckBusy = false;
+
+  function makeVtaWorker() {
+    const worker = new Worker(new URL("./vta_worker.js", import.meta.url), { type: "module" });
+    let seq = 0;
+    const waiting = new Map();
+    worker.onmessage = ({ data }) => {
+      const job = waiting.get(data.id);
+      if (!job) return;
+      if (data.progress != null) { job.onProgress?.(data.progress); return; }
+      waiting.delete(data.id);
+      if (data.ok) job.resolve(data.result); else job.reject(new Error(data.error));
+    };
+    worker.onerror = (e) => {
+      for (const job of waiting.values()) job.reject(new Error(e.message || "the VTA worker did not start"));
+      waiting.clear();
+    };
+    return {
+      run: (msg, onProgress) => new Promise((resolve, reject) => {
+        const id = ++seq;
+        waiting.set(id, { resolve, reject, onProgress });
+        worker.postMessage({ ...msg, id });
+      }),
+      stop: () => worker.terminate(),
+    };
+  }
+  let vtaWorker = null, vtaCheckWorker = null;
+
+  const vtaSpec = (lead) => LEAD_MODELS[lead.model] || LEAD_MODELS["Boston Vercise Cartesia (1-3-3-1)"];
+  const vtaKey = (lead) => JSON.stringify([lead.model, vtaModel.method, engineStim(lead, vtaModel)]);
+  const vtaPending = (lead) => lead.enabled && !vtaErrors.has(lead.id) && vtaResults.get(lead.id)?.key !== vtaKey(lead);
+
+  /** Current VTAs placed in MNI space. */
+  function vtaShapes() {
+    const out = [];
+    for (const lead of leads) {
+      const res = vtaResults.get(lead.id);
+      if (!lead.enabled || !res || !res.mesh.positions.length) continue;
+      const { quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
+      const m = new THREE.Matrix4().makeRotationFromQuaternion(quat).elements;
+      const [tx, ty, tz] = lead.tip;
+      const L = res.mesh.positions, W = new Float32Array(L.length);
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity], center = [0, 0, 0];
+      for (let i = 0; i < L.length; i += 3) {
+        const x = L[i], y = L[i + 1], z = L[i + 2];
+        for (let a = 0; a < 3; a++) {
+          const v = m[a] * x + m[4 + a] * y + m[8 + a] * z + lead.tip[a];
+          W[i + a] = v;
+          if (v < min[a]) min[a] = v;
+          if (v > max[a]) max[a] = v;
+          center[a] += (3 * v) / L.length;
+        }
+      }
+      const { box, scalar } = res;
+      out.push({
+        lead, result: res, worldPositions: W, min, max, center,
+        contains: (px, py, pz) => {
+          if (px < min[0] || py < min[1] || pz < min[2] || px > max[0] || py > max[1] || pz > max[2]) return false;
+          const x = px - tx, y = py - ty, z = pz - tz;
+          return sampleBox(box, scalar, m[0] * x + m[1] * y + m[2] * z, m[4] * x + m[5] * y + m[6] * z, m[8] * x + m[9] * y + m[10] * z) > 0;
+        },
       });
-      const wireMesh = new THREE.Mesh(vtaGeo, wireMat);
-      wireMesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
-      leadsGroup.add(wireMesh);
     }
+    return out;
+  }
+
+  function vtaSurface(positions, indices, color, opacity) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    g.setIndex(new THREE.BufferAttribute(indices, 1));
+    g.computeVertexNormals();
+    return new THREE.Mesh(g, new THREE.MeshPhongMaterial({
+      color, emissive: color, emissiveIntensity: 0.32, transparent: true, opacity, depthWrite: false,
+    }));
+  }
+
+  // With the VTA tab open the atlas and tracts step back so the VTA is readable.
+  function vtaFocused() { return activeTab === "vta" && vtaModel.focus; }
+
+  function rebuildVtaMeshes() {
+    const focus = vtaFocused();
+    tractsGroup.visible = !focus;
+    for (const en of structEntries) en.mat.opacity = focus ? Math.min(0.14, atlasOpacity) : atlasOpacity;
+    for (const m of vtaGroup.children) { m.geometry.dispose(); m.material.dispose(); }
+    vtaGroup.clear();
+    for (const v of vtaShapes()) {
+      const surface = vtaSurface(v.worldPositions, v.result.mesh.indices, new THREE.Color(v.lead.color), 0.42);
+      surface.renderOrder = 3; // over the brain shell
+      vtaGroup.add(surface);
+    }
+    // Reference surface for the selected lead, in neutral wire so both shapes stay readable
+    const lead = leads[activeLeadIdx];
+    if (vtaModel.showReference && activeTab === "vta" && lead?.enabled && vtaCheck.mesh && vtaCheck.key === vtaCheckKey(lead)) {
+      const { quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(vtaCheck.mesh.positions, 3));
+      g.setIndex(new THREE.BufferAttribute(vtaCheck.mesh.indices, 1));
+      const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        color: root.dataset.theme === "light" ? 0x3f3f46 : 0xededed, wireframe: true, transparent: true, opacity: 0.22, depthWrite: false,
+      }));
+      mesh.quaternion.copy(quat);
+      mesh.position.set(...lead.tip);
+      vtaGroup.add(mesh);
+    }
+  }
+
+  /** Ask for any estimate that is out of date. One job runs at a time and only the newest settings are kept. */
+  async function requestVta() {
+    for (const lead of leads) {
+      const key = vtaKey(lead);
+      if (vtaWanted.get(lead.id) !== key) vtaErrors.delete(lead.id);
+      vtaWanted.set(lead.id, key);
+      const res = vtaResults.get(lead.id);
+      if (res && res.model !== lead.model) vtaResults.delete(lead.id); // another lead's shape would mislead
+    }
+    if (vtaBusy) return;
+    vtaBusy = true;
+    try {
+      for (;;) {
+        const lead = leads.find(vtaPending);
+        if (!lead) break;
+        const key = vtaKey(lead), id = lead.id;
+        const used = { method: vtaModel.method, ...engineStim(lead, vtaModel) };
+        const leadModel = lead.model;
+        try {
+          vtaWorker ||= makeVtaWorker();
+          const result = await vtaWorker.run({ type: "estimate", spec: vtaSpec(lead), stim: used, method: used.method });
+          if (leads.find((l) => l.id === id)?.model === leadModel) vtaResults.set(id, { ...result, key, model: leadModel, used });
+        } catch (err) {
+          console.error("[Fixelead] VTA estimate failed", err);
+          vtaErrors.set(id, err.message);
+          vtaResults.delete(id);
+        }
+        rebuildVtaMeshes();
+        computeLocalizationAndConnectomics(true);
+        updateMRISlices();
+        onVtaUpdated?.();
+      }
+    } finally {
+      vtaBusy = false;
+    }
+  }
+
+  // The accuracy check ignores the chosen method: it scores all of them for one lead's settings.
+  const vtaCheckKey = (lead) => JSON.stringify([lead.model, engineStim(lead, vtaModel)]);
+  function scheduleVtaCheck() {
+    const lead = leads[activeLeadIdx];
+    clearTimeout(vtaCheckTimer);
+    if (activeTab !== "vta" || !lead?.enabled) return;
+    const key = vtaCheckKey(lead);
+    if (vtaCheck.key === key && (vtaCheck.rows || vtaCheck.error || vtaCheck.progress != null)) return;
+    vtaCheck = { key, rows: null, progress: null, mesh: null, error: null };
+    vtaCheckTimer = setTimeout(async () => {
+      if (vtaCheckBusy) return; // the running check starts the next one when it finishes
+      vtaCheckBusy = true;
+      try {
+        vtaCheckWorker ||= makeVtaWorker();
+        const r = await vtaCheckWorker.run({ type: "compare", spec: vtaSpec(lead), stim: engineStim(lead, vtaModel) }, (p) => {
+          if (vtaCheck.key === key) { vtaCheck.progress = p; onVtaUpdated?.(); }
+        });
+        if (vtaCheck.key === key) vtaCheck = { key, ...r, progress: null, error: null };
+      } catch (err) {
+        console.error("[Fixelead] VTA accuracy check failed", err);
+        if (vtaCheck.key === key) vtaCheck = { key, rows: null, progress: null, mesh: null, error: err.message };
+      } finally {
+        vtaCheckBusy = false;
+      }
+      rebuildVtaMeshes();
+      onVtaUpdated?.();
+      scheduleVtaCheck();
+    }, 500);
+  }
+
+  /** One line on the VTA a lead's numbers came from, for reports. */
+  function vtaSummary(lead) {
+    const r = vtaResults.get(lead.id);
+    if (!r) return "VTA not computed";
+    const u = r.used;
+    return `VTA ${r.volume.toFixed(0)} mm3 (method ${u.method}, ${u.mA} mA, ${u.pwUs} us, ${u.ohm} ohm` +
+      `${u.anodes.length ? `, anode ${u.anodes.join("+")}` : ""}${/^(efield_pw|af_max|axon)$/.test(u.method) ? `, fiber ${u.diamUm} um` : ""})`;
   }
 
   // ---- Real-Time Localization & Connectomics Computation ----
@@ -1792,34 +1949,23 @@ function render({ model, el }) {
 
   function computeLocalizationAndConnectomics(syncToPython = false) {
     const t0 = performance.now();
-    const lobes = getActiveVTALobes(leads);
+    const shapes = vtaShapes();
 
     // 1. Structure VTA Overlaps
     const overlaps = [];
-    const totalVtaVol = lobes.reduce((acc, v) => acc + (4 / 3) * Math.PI * v.r * v.r * v.r, 0) || 1;
+    const totalVtaVol = shapes.reduce((acc, v) => acc + v.result.volume, 0) || 1;
+    const boxesMeet = (bb, v) => [0, 1, 2].every((a) => bb[0][a] <= v.max[a] && bb[1][a] >= v.min[a]);
     for (const entry of structEntries) {
       const s = entry.meta;
-      let near = false;
-      let minDist = 999;
-      for (const v of lobes) {
-        const dx = Math.max(s.bbox[0][0] - v.center[0], 0, v.center[0] - s.bbox[1][0]);
-        const dy = Math.max(s.bbox[0][1] - v.center[1], 0, v.center[1] - s.bbox[1][1]);
-        const dz = Math.max(s.bbox[0][2] - v.center[2], 0, v.center[2] - s.bbox[1][2]);
-        if (Math.hypot(dx, dy, dz) <= v.r) near = true;
-        const dCen = Math.hypot(s.centroid[0] - v.center[0], s.centroid[1] - v.center[1], s.centroid[2] - v.center[2]);
-        if (dCen < minDist) minDist = dCen;
-      }
-      if (!near) continue;
+      const near = shapes.filter((v) => boxesMeet(s.bbox, v));
+      if (!near.length) continue;
+      const minDist = Math.min(...near.map((v) => Math.hypot(s.centroid[0] - v.center[0], s.centroid[1] - v.center[1], s.centroid[2] - v.center[2])));
 
       const pts = entry.pts;
       const nPts = s.nPts;
       let inside = 0;
       for (let i = 0; i < nPts; i++) {
-        const px = pts[i * 3], py = pts[i * 3 + 1], pz = pts[i * 3 + 2];
-        for (const v of lobes) {
-          const d2 = (px - v.center[0]) ** 2 + (py - v.center[1]) ** 2 + (pz - v.center[2]) ** 2;
-          if (d2 <= v.r2) { inside++; break; }
-        }
+        for (const v of near) if (v.contains(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2])) { inside++; break; }
       }
       if (inside > 0) {
         const structPct = (inside / nPts) * 100;
@@ -1842,13 +1988,8 @@ function render({ model, el }) {
     for (const te of tractEntries) {
       const t = te.meta;
       const inGroup = activeGroups.has(t.group) && visibleHemi[t.hemi];
-      let bboxHit = false;
-      for (const v of lobes) {
-        const dx = Math.max(t.bbox[0][0] - v.center[0], 0, v.center[0] - t.bbox[1][0]);
-        const dy = Math.max(t.bbox[0][1] - v.center[1], 0, v.center[1] - t.bbox[1][1]);
-        const dz = Math.max(t.bbox[0][2] - v.center[2], 0, v.center[2] - t.bbox[1][2]);
-        if (dx * dx + dy * dy + dz * dz <= v.r2) { bboxHit = true; break; }
-      }
+      const near = shapes.filter((v) => boxesMeet(t.bbox, v));
+      const bboxHit = near.length > 0;
 
       const nLines = t.nLines;
       const nPts = t.nPts;
@@ -1863,10 +2004,8 @@ function render({ model, el }) {
           const baseOff = l * nPts * 3;
           let hit = false;
           for (let p = 0; p < nPts; p++) {
-            const px = raw[baseOff + p * 3], py = raw[baseOff + p * 3 + 1], pz = raw[baseOff + p * 3 + 2];
-            for (const v of lobes) {
-              const d2 = (px - v.center[0]) ** 2 + (py - v.center[1]) ** 2 + (pz - v.center[2]) ** 2;
-              if (d2 <= v.r2) { hit = true; break; }
+            for (const v of near) {
+              if (v.contains(raw[baseOff + p * 3], raw[baseOff + p * 3 + 1], raw[baseOff + p * 3 + 2])) { hit = true; break; }
             }
             if (hit) break;
           }
@@ -1909,7 +2048,8 @@ function render({ model, el }) {
     const ac = activeLead ? getActiveLeadCentroid(activeLead) : [0, 0, 0];
     statsEl.innerHTML =
       `<span><i>MNI</i> ${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)} mm</span>` +
-      `<span>${overlaps.length} <i>nuclei</i></span><span>${tractHits.length} <i>tracts</i></span><span>${dt} <i>ms</i></span>`;
+      `<span>${overlaps.length} <i>nuclei</i></span><span>${tractHits.length} <i>tracts</i></span><span>${dt} <i>ms</i></span>` +
+      (leads.some(vtaPending) ? `<span><i>${shapes.length ? "Updating VTA" : "Solving VTA field"}</i></span>` : "");
 
     if (syncToPython) {
       clearTimeout(syncTimer);
@@ -1981,11 +2121,14 @@ function render({ model, el }) {
     computeLocalizationAndConnectomics(syncToPython);
     updateMRISlices();
     if (qcInspector) qcInspector.refreshIfOpen();
+    requestVta();
+    scheduleVtaCheck();
   }
 
   // ---- Sidebar Rendering ----
   function renderSidebar() {
     tabBody.innerHTML = "";
+    onVtaUpdated = null;
 
     if (activeTab === "patient") {
       const hasWebGPU = typeof navigator !== "undefined" && !!navigator.gpu;
@@ -2594,7 +2737,6 @@ function render({ model, el }) {
         <div class="fdbs-slider-row"><span class="fdbs-math">φ<sub>arc</sub> (°)</span><input type="range" id="s-arc" min="-40" max="40" step="1" value="${lead.arcDeg}"/><span class="fdbs-val" id="v-arc">${lead.arcDeg}°</span></div>
         <div class="fdbs-slider-row"><span class="fdbs-math">α<sub>rot</sub> (°)</span><input type="range" id="s-rot" min="-180" max="180" step="5" value="${lead.rotDeg || 0}"/><span class="fdbs-val" id="v-rot">${lead.rotDeg || 0}°</span></div>
         <div class="fdbs-slider-row"><span class="fdbs-math">I (mA)</span><input type="range" id="s-amp" min="0.5" max="6.0" step="0.1" value="${lead.amplitudeMa}"/><span class="fdbs-val" id="v-amp">${lead.amplitudeMa.toFixed(1)} mA</span></div>
-        <div class="fdbs-slider-row"><span class="fdbs-math">r<sub>VTA</sub> (mm)</span><input type="range" id="s-vta" min="0.8" max="5.5" step="0.1" value="${lead.vtaRadiusMm}"/><span class="fdbs-val" id="v-vta">${lead.vtaRadiusMm.toFixed(1)} mm</span></div>
       `;
       tabBody.appendChild(ctrlCard);
 
@@ -2659,11 +2801,12 @@ function render({ model, el }) {
 
       const ovCard = document.createElement("div");
       ovCard.className = "fdbs-card";
-      ovCard.innerHTML = `<div class="fdbs-card-title"><span>Structures in the VTA</span><span>${lastOverlaps.length} hits</span></div><div id="fdbs-ov-list"></div>`;
+      ovCard.innerHTML = `<div class="fdbs-card-title"><span>Structures in the VTA</span><span id="fdbs-ov-n"></span></div><div id="fdbs-ov-list"></div>`;
       tabBody.appendChild(ovCard);
       const ovList = ovCard.querySelector("#fdbs-ov-list");
 
       const fillOverlapList = () => {
+        ovCard.querySelector("#fdbs-ov-n").textContent = `${lastOverlaps.length} hits`;
         if (lastOverlaps.length === 0) {
           ovList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS nuclei in the active VTA</div>`;
           return;
@@ -2682,6 +2825,7 @@ function render({ model, el }) {
         `).join("");
       };
       fillOverlapList();
+      onVtaUpdated = fillOverlapList;
 
       ctrlCard.querySelectorAll("[data-lidx]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -2747,10 +2891,35 @@ function render({ model, el }) {
       bindSlider("#s-amp", "#v-amp", " mA", (v) => {
         lead.amplitudeMa = v;
         lead.vtaRadiusMm = ampToVtaRadius(v);
-        ctrlCard.querySelector("#s-vta").value = lead.vtaRadiusMm;
-        ctrlCard.querySelector("#v-vta").textContent = `${lead.vtaRadiusMm.toFixed(1)} mm`;
+        const st = ensureStim(lead);
+        st.volts = Math.round(v * st.ohm) / 1000;
       });
-      bindSlider("#s-vta", "#v-vta", " mm", (v) => { lead.vtaRadiusMm = v; });
+
+    } else if (activeTab === "vta") {
+      const lead = leads[activeLeadIdx] || leads[0];
+      onVtaUpdated = renderVtaPanel(tabBody, {
+        lead, leads, activeLeadIdx, spec: vtaSpec(lead), model: vtaModel, benchmark: vtaBenchmark,
+        select: createGlassySelect,
+        result: () => (lead.enabled ? vtaResults.get(lead.id) : null),
+        pending: () => vtaPending(lead),
+        error: () => vtaErrors.get(lead.id) || null,
+        comparison: () => (vtaCheck.key === vtaCheckKey(lead) ? vtaCheck : { rows: null, progress: null }),
+        onLead: (i) => {
+          activeLeadIdx = i;
+          const c = getActiveLeadCentroid(leads[i]);
+          slicePos = { x: c[0], y: c[1], z: c[2] };
+          updateAll(false);
+          renderSidebar();
+        },
+        onStim: () => updateAll(true),
+        onModel: () => updateAll(true),
+        rerender: () => {
+          const top = tabBody.scrollTop;
+          renderSidebar();
+          tabBody.scrollTop = top;
+        },
+      });
+      scheduleVtaCheck();
 
     } else if (activeTab === "orientation") {
       const lead = leads[activeLeadIdx] || leads[0];
@@ -3312,6 +3481,7 @@ function render({ model, el }) {
         `).join("");
       };
       fillHits();
+      onVtaUpdated = fillHits;
 
       modeCard.querySelector("#tm-act").addEventListener("click", () => { tractsMode = "activated"; computeLocalizationAndConnectomics(false); renderSidebar(); });
       modeCard.querySelector("#tm-all").addEventListener("click", () => { tractsMode = "all"; computeLocalizationAndConnectomics(false); renderSidebar(); });
@@ -3703,8 +3873,17 @@ function render({ model, el }) {
       rows.push([
         "LEAD", l.label, l.model, l.activeContacts.join(";"),
         `tip=(${l.tip.join(";")})`, `centroid=(${c.map((v) => v.toFixed(2)).join(";")})`,
-        `ring=${l.ringDeg};arc=${l.arcDeg};rot=${l.rotDeg || 0}`, `I=${l.amplitudeMa}mA;rVTA=${l.vtaRadiusMm}mm`,
+        `ring=${l.ringDeg};arc=${l.arcDeg};rot=${l.rotDeg || 0}`, `I=${l.amplitudeMa}mA`,
       ]);
+      const vr = vtaResults.get(l.id);
+      if (vr) {
+        const u = vr.used;
+        rows.push([
+          "VTA", l.label, u.method, `cathode=${u.cathodes.join("+")};anode=${u.anodes.join("+") || "case"}`,
+          `${vr.volume.toFixed(1)} mm3`, `r_eq=${vr.radius.toFixed(2)}mm`, `I=${u.mA}mA;U=${u.volts}V;Z=${u.ohm}ohm;PW=${u.pwUs}us`,
+          `fiber=${u.diamUm}um${vr.clipped ? ";CLIPPED" : ""}`,
+        ]);
+      }
     }
     for (const o of lastOverlaps) {
       rows.push(["NUCLEUS_OVERLAP", o.code, o.name, o.hemi, `${o.vtaPct}% VTA`, `${o.overlapMm3} mm3`, `${o.structPct}% struct`, `${o.distMm} mm`]);
@@ -3781,6 +3960,10 @@ function render({ model, el }) {
         },
       },
       leads,
+      vta: leads.filter((l) => l.enabled && vtaResults.has(l.id)).map((l) => {
+        const r = vtaResults.get(l.id);
+        return { lead: l.id, ...r.used, volumeMm3: +r.volume.toFixed(2), equivalentRadiusMm: +r.radius.toFixed(3), clipped: r.clipped };
+      }),
       annotations: annotations.map(({ pos3D, color, text }) => ({ pos3D, color, text })),
       overlappingStructures: lastOverlaps,
       activatedTracts: lastTractHits,
@@ -4021,7 +4204,7 @@ function render({ model, el }) {
       if (!l.enabled) continue;
       const c = getActiveLeadCentroid(l);
       const line = `${l.label} (${l.model}): Tip=(${l.tip.join(", ")}) mm | Active=[${l.activeContacts.join(", ")}] | ` +
-        `Centroid=(${c.map((v) => v.toFixed(1)).join(", ")}) mm | I=${l.amplitudeMa.toFixed(1)} mA (r_VTA=${l.vtaRadiusMm.toFixed(1)} mm) | ` +
+        `Centroid=(${c.map((v) => v.toFixed(1)).join(", ")}) mm | I=${l.amplitudeMa.toFixed(1)} mA | ${vtaSummary(l)} | ` +
         `Ring=${l.ringDeg} deg, Arc=${l.arcDeg} deg, Rot=${l.rotDeg || 0} deg`;
       const split = doc.splitTextToSize(line, 182);
       doc.text(split, 14, y);
@@ -4725,6 +4908,7 @@ function render({ model, el }) {
       btn.classList.add("active");
       activeTab = btn.dataset.tab;
       renderSidebar();
+      rebuildVtaMeshes(); // the reference outline shows only with the VTA tab open
     });
   });
 
@@ -4898,6 +5082,7 @@ function render({ model, el }) {
       activeTab,
       activeLeadIdx,
       leads: JSON.parse(JSON.stringify(leads)),
+      vta: { ...vtaModel },
       camera: {
         position: [camera.position.x, camera.position.y, camera.position.z],
         target: [controls.target.x, controls.target.y, controls.target.z],
@@ -5005,6 +5190,8 @@ function render({ model, el }) {
         leads = JSON.parse(JSON.stringify(s.leads));
         leads.forEach(normalizeActiveContacts);
         activeLeadIdx = Math.min(s.activeLeadIdx || 0, leads.length - 1);
+        // Sessions saved before the VTA section keep the spheres they were made with.
+        vtaModel = { ...DEFAULT_VTA_MODEL, ...(s.vta || { method: "original" }) };
       }
 
       if (Array.isArray(s.view?.loadedAtlases)) {
@@ -5270,6 +5457,11 @@ function render({ model, el }) {
     renderer.render(scene, camera);
   }
 
+  fetch(new URL("../cache/vta_benchmark.json", import.meta.url))
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((b) => { vtaBenchmark = b; if (activeTab === "vta") renderSidebar(); })
+    .catch((err) => console.warn("[Fixelead] VTA benchmark table unavailable", err));
+
   updateAll(true);
   renderSidebar();
   rafId = requestAnimationFrame(animate);
@@ -5277,6 +5469,9 @@ function render({ model, el }) {
 
   return () => {
     cancelAnimationFrame(rafId);
+    clearTimeout(vtaCheckTimer);
+    vtaWorker?.stop();
+    vtaCheckWorker?.stop();
     ro.disconnect();
     renderer.dispose();
   };

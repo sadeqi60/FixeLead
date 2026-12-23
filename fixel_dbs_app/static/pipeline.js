@@ -1364,7 +1364,7 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
 export const LEAD_MARKER_SPECS = {
   "Boston Vercise Cartesia (1-3-3-1)": { directional: true, markerDistMm: 10.75, dualMarker: false, label: "Radiopaque C-band (10.75 mm from tip, aligned to C1a/C2a)" },
   "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 10.5, dualMarker: false, label: "Radiopaque B-marker (10.5 mm from tip, aligned to Seg A)" },
-  "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 13.4, dualMarker: true, label: "Dual triangular markers (11.9 mm Seg B +120° & 14.9 mm Seg A 0°)" },
+  "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 13.4, dualMarker: true, triangles: [{ distMm: 11.9, angleDeg: 120 }, { distMm: 14.9, angleDeg: 0 }], label: "Dual triangular markers (11.9 mm Seg B +120° & 14.9 mm Seg A 0°)" },
   "Medtronic 3389 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
   "Medtronic 3387 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
 };
@@ -1409,7 +1409,7 @@ function wrapDeg180(deg) {
 
 export function estimateLeadOrientationCT(ctVol, mniToCtMat, lead, options = {}) {
   if (!ctVol || !lead) throw new Error("Post-op CT volume and lead are required.");
-  const spec = LEAD_MARKER_SPECS[lead.model] || LEAD_MARKER_SPECS["Boston Vercise Cartesia (1-3-3-1)"];
+  const spec = LEAD_MARKER_SPECS[lead.model] || LEAD_MARKER_SPECS["Medtronic SenSight B33005 (1-3-3-1)"];
   const method = options.method || "gantry_forward_rust"; // "gantry_forward_rust" | "template_ncc_rust" | "diode_v3_rust" | "diode_v2" | "com"
   const markerDist = Number.isFinite(options.markerDistMm) ? options.markerDistMm : (spec.markerDistMm || 10.75);
   return estimateOrientation(ctVol, mniToCtMat, lead, markerDist, method, options.warpField || null, options.warpNudge || null, options);

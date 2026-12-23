@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fixelead</title>
-  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=18" />
+  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=19" />
   <style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
@@ -37,7 +37,7 @@
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=33";
+    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=34";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");
@@ -67,8 +67,8 @@
         const state = {
           selected_preset: "PD — STN (Bilateral)",
           leads: [
-            { id: "left", label: "Left Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
-            { id: "right", label: "Right Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
+            { id: "left", label: "Left Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
+            { id: "right", label: "Right Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
           ],
           localization_summary: {},
         };

@@ -50,13 +50,13 @@ class FixelDBSWidget(anywidget.AnyWidget):
             self.leads = [
                 {
                     "id": "left", "label": "Left Lead", "enabled": True,
-                    "model": "Boston Vercise Cartesia (1-3-3-1)",
+                    "model": "Medtronic SenSight B33005 (1-3-3-1)",
                     "tip": [-12.2, -13.6, -8.2], "ringDeg": 62, "arcDeg": 16, "rotDeg": 0,
                     "activeContacts": ["C1a", "C1b"], "amplitudeMa": 2.5, "vtaRadiusMm": 2.6, "color": "#FA4616",
                 },
                 {
                     "id": "right", "label": "Right Lead", "enabled": True,
-                    "model": "Boston Vercise Cartesia (1-3-3-1)",
+                    "model": "Medtronic SenSight B33005 (1-3-3-1)",
                     "tip": [12.4, -13.4, -8.1], "ringDeg": 62, "arcDeg": -16, "rotDeg": 0,
                     "activeContacts": ["C1a", "C1b"], "amplitudeMa": 2.5, "vtaRadiusMm": 2.6, "color": "#38bdf8",
                 },

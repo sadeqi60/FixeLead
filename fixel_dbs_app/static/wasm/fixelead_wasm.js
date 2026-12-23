@@ -26,7 +26,7 @@ export const ORIENT_METHOD_IDS = {
 export async function initRustWasm() {
   if (engine) return engine;
   loading ||= (async () => {
-    const resp = await fetch(new URL("./fixelead_engine.wasm?v=21", import.meta.url));
+    const resp = await fetch(new URL("./fixelead_engine.wasm?v=22", import.meta.url));
     if (!resp.ok) throw new Error(`Failed to fetch Rust WASM engine (${resp.status})`);
     const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), {});
     engine = instance.exports;
@@ -168,7 +168,33 @@ export const pairCalls = {
     const both = outF32();
     return { fixArr: both.slice(0, N ** 3), movArr: both.slice(N ** 3) };
   },
+  /** Surfaces of `scan` in scene coordinates. `labels` is the labelled MRI; the skull leaves out what is inside it. */
+  surfaces(scan, labels, { sceneToScan, sceneToLabels, parts }) {
+    return parts.map(({ kind, mask = 0, threshold = 0, bounds, h, sigma }) => {
+      withArrays([mat(sceneToScan), mat(sceneToLabels), mat(bounds)], (m, l, b) => engine.native_surface(
+        volumeHandle(scan), m, { labels: 0, filled: 1, bone: 2 }[kind], mask, threshold, volumeHandle(labels), l, b, h, sigma));
+      const out = outF32();
+      const end = 1 + 3 * out[0];
+      return { positions: out.slice(1, end), indices: new Uint32Array(out.buffer.slice(4 * end)) };
+    });
+  },
+  /** Volumes in mm³ (patient, mapped template, shared) and center offset in mm for each label. */
+  agreement(labels, template, { sceneToLabels, mniToScene, warpField, warpNudge, count }) {
+    setWarp(warpField, warpNudge);
+    withArrays([mat(sceneToLabels), mat(mniToScene)], (l, m) =>
+      engine.native_agreement(volumeHandle(labels), volumeHandle(template), l, m, count));
+    const r = outF64();
+    return Array.from({ length: count }, (_, i) => ({ patient: r[4 * i], template: r[4 * i + 1], shared: r[4 * i + 2], offsetMm: r[4 * i + 3] }));
+  },
 };
+
+/** Atlas points (xyz triples) taken through the warp and nudge, then `matrix`. */
+export function mapPoints(points, matrix, warpField = null, warpNudge = null) {
+  ready();
+  setWarp(warpField, warpNudge);
+  withArrays([points, mat(matrix)], (p, m) => engine.map_points(p, points.length / 3, m));
+  return outF32();
+}
 
 /** Warp from SynthMorph's forward and swapped velocity fields. */
 export function synthMorphWarp(forward, backward, N, spacing, center) {

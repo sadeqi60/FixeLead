@@ -26,6 +26,9 @@ import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overl
 import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=3";
 import { initVta, overlapHits, placeShape, shapeContains, storePoints } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
+import { LAYERS, buildNative, createNativeScene, nativeLead } from "./native_view.js?v=2";
+
+const DEFAULT_LEAD = "Medtronic SenSight B33005 (1-3-3-1)";
 
 const LEAD_MODELS = {
   "Boston Vercise Cartesia (1-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
@@ -45,8 +48,8 @@ const CLINICAL_PRESETS = {
   "PD — STN (Bilateral)": {
     structures: ["STN", "GPi", "GPe", "RN", "SN", "ZI", "h1", "h2", "h"],
     leads: [
-      { id: "left", label: "Left Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
-      { id: "right", label: "Right Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
     ],
     cam: [0, -52, 12],
     target: [0, -13, -6],
@@ -91,8 +94,8 @@ const CLINICAL_PRESETS = {
     structures: ["DN", "FN", "InPn", "RN"],
     autoAtlas: "suit_lobules",
     leads: [
-      { id: "left", label: "Left Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [-13.8, -58.6, -34.7], ringDeg: 75, arcDeg: 8, rotDeg: 35, activeContacts: ["C1a", "C2a"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
-      { id: "right", label: "Right Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [15.0, -58.7, -34.7], ringDeg: 75, arcDeg: -8, rotDeg: -28, activeContacts: ["C1a", "C2a"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [-13.8, -58.6, -34.7], ringDeg: 75, arcDeg: 8, rotDeg: 35, activeContacts: ["C1a", "C2a"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [15.0, -58.7, -34.7], ringDeg: 75, arcDeg: -8, rotDeg: -28, activeContacts: ["C1a", "C2a"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
     ],
     cam: [0, -108, -18],
     target: [0, -56, -32],
@@ -139,7 +142,7 @@ function leadBasis(ringDeg, arcDeg, rotDeg = 0) {
 }
 
 function getLeadContacts(lead) {
-  const spec = LEAD_MODELS[lead.model] || LEAD_MODELS["Boston Vercise Cartesia (1-3-3-1)"];
+  const spec = LEAD_MODELS[lead.model] || LEAD_MODELS[DEFAULT_LEAD];
   const { dir, quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
   const tipV = new THREE.Vector3(...lead.tip);
   const list = [];
@@ -313,6 +316,8 @@ function render({ model, el }) {
   let slicePos = { x: -12.2, y: -13.6, z: -6.5 };
   let mriContrast = { brightness: 1.0, contrast: 1.35 };
   let atlasOpacity = 0.52;
+  let contactsView = false; // close-up of the contacts, with the anatomy around them faded
+  let viewMode = "atlas"; // "atlas" | "native" | "compare"
   let tractsMode = "activated";
   let overlapView = defaultOverlapView(); // show only the ROIs and tracts the VTA reaches
   let activeGroups = new Set([
@@ -392,6 +397,17 @@ function render({ model, el }) {
               <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Click a lead to show Tip & Entry trajectory handles">Adjust lead</button>
             </div>
           </div>
+
+          <div class="fdbs-space-bar" id="fdbs-space-bar">
+            <button class="fdbs-hud-chip active" data-space="atlas" title="Leads in standard atlas (MNI) space">Atlas</button>
+            <button class="fdbs-hud-chip" data-space="native" title="Leads in the patient's own head, at true size">Native</button>
+            <button class="fdbs-hud-chip" data-space="compare" title="Native on the left, atlas on the right, turning together">Side by side</button>
+            <span class="fdbs-hud-sep"></span>
+            <button class="fdbs-hud-chip" id="fdbs-contacts-view" title="Zoom in on the lead contacts and fade what is in front of them">Contacts</button>
+          </div>
+          <div class="fdbs-native-panel" id="fdbs-native-panel"></div>
+          <span class="fdbs-space-tag" id="fdbs-tag-native">Native</span>
+          <span class="fdbs-space-tag" id="fdbs-tag-atlas">Atlas (MNI)</span>
 
           <div class="fdbs-ann-layer" id="fdbs-ann-layer">
             <svg class="fdbs-ann-svg" id="fdbs-ann-svg"></svg>
@@ -1042,6 +1058,7 @@ function render({ model, el }) {
         ? Boolean(overlapView.rois && e.overlap && overlapKeeps(e.meta))
         : Boolean(visibleStructCodes.has(structKey(e.meta)) && visibleHemi[e.meta.hemi]);
     }
+    if (viewMode !== "atlas") refreshNativeAtlas();
   }
 
   function filterVisibleToLeadContacts(onlySlug = null) {
@@ -1328,7 +1345,7 @@ function render({ model, el }) {
   }
 
   function updatePulseFX(dtSec) {
-    fxGroup.visible = signalFxOn && !vtaFocused();
+    fxGroup.visible = signalFxOn && !vtaFocused() && !contactsView;
     if (!fxGroup.visible) return;
 
     // Advance action-potential particles along recruited streamlines
@@ -1678,104 +1695,360 @@ function render({ model, el }) {
   // ---- Build Accurate 3D Directional & Ring DBS Leads (Clickable Contacts + Draggable Shaft) ----
   let interactiveLeadMeshes = [];
 
-  function rebuildLeads3D() {
-    while (leadsGroup.children.length > 0) {
-      const ch = leadsGroup.children.pop();
-      if (ch.geometry) ch.geometry.dispose();
-      if (ch.material) ch.material.dispose();
+  function disposeGroup(group) {
+    for (const ch of [...group.children]) {
+      ch.geometry?.dispose();
+      ch.material?.map?.dispose();
+      ch.material?.dispose();
     }
-    interactiveLeadMeshes = [];
+    group.clear();
+  }
 
-    leads.forEach((lead, lIdx) => {
-      if (!lead.enabled) return;
-      const activeSet = new Set(normalizeActiveContacts(lead));
-      const anodeSet = new Set(ensureStim(lead).anodes);
-      const { list, dir, quat, spec } = getLeadContacts(lead);
+  /** Small text that keeps its size on screen and is never hidden by anatomy. */
+  function textSprite(text, color) {
+    const c = document.createElement("canvas"), ctx = c.getContext("2d");
+    const font = "600 40px Inter, system-ui, sans-serif";
+    ctx.font = font;
+    c.width = Math.ceil(ctx.measureText(text).width) + 36;
+    c.height = 60;
+    ctx.font = font;
+    ctx.fillStyle = "rgba(12, 14, 20, 0.82)";
+    ctx.beginPath();
+    ctx.roundRect(0, 0, c.width, c.height, 16);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, 18, 32);
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false, depthWrite: false, sizeAttenuation: false, transparent: true }));
+    const h = 0.021;
+    sprite.scale.set((h * c.width) / c.height, h, 1);
+    sprite.renderOrder = 20;
+    return sprite;
+  }
 
-      // Lead insulating shaft (44 mm)
-      const shaftLen = 44;
-      const shaftGeo = new THREE.CylinderGeometry(spec.radius * 0.94, spec.radius * 0.94, shaftLen, 24);
-      const shaftMat = new THREE.MeshPhongMaterial({
-        color: lIdx === activeLeadIdx ? 0xf8fafc : 0xcbd5e1,
-        shininess: 95,
-        specular: 0xffffff,
-      });
-      const shaft = new THREE.Mesh(shaftGeo, shaftMat);
-      shaft.quaternion.copy(quat);
-      shaft.position.set(
-        lead.tip[0] + dir.x * (shaftLen / 2),
-        lead.tip[1] + dir.y * (shaftLen / 2),
-        lead.tip[2] + dir.z * (shaftLen / 2)
-      );
-      shaft.userData = { kind: "lead-shaft", leadIdx: lIdx };
-      leadsGroup.add(shaft);
-      interactiveLeadMeshes.push(shaft);
+  /** Draws one lead: shaft, contacts, orientation marker and, in the contacts view, a label per contact level. */
+  function drawLead(group, lead, lIdx, { pick = null, labelSide = 0 } = {}) {
+    const activeSet = new Set(normalizeActiveContacts(lead));
+    const anodeSet = new Set(ensureStim(lead).anodes);
+    const { list, dir, quat, spec } = getLeadContacts(lead);
+    const at = (s) => new THREE.Vector3(...lead.tip).addScaledVector(dir, s);
+    const add = (geo, mat, pos, data) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.quaternion.copy(quat);
+      mesh.position.copy(pos);
+      group.add(mesh);
+      if (data) { mesh.userData = data; pick?.push(mesh); }
+      return mesh;
+    };
 
-      // Distal rounded cap
-      const tipGeo = new THREE.SphereGeometry(spec.radius * 0.94, 16, 12);
-      const tipMesh = new THREE.Mesh(tipGeo, shaftMat);
-      tipMesh.position.set(lead.tip[0], lead.tip[1], lead.tip[2]);
-      tipMesh.userData = { kind: "lead-shaft", leadIdx: lIdx };
-      leadsGroup.add(tipMesh);
-      interactiveLeadMeshes.push(tipMesh);
+    // Insulating shaft (44 mm) with a rounded end. It is darker than the contacts so that they stand out.
+    const shaftLen = 44, shaftData = { kind: "lead-shaft", leadIdx: lIdx };
+    const shaftMat = () => new THREE.MeshPhongMaterial({ color: lIdx === activeLeadIdx ? 0x8497b0 : 0x6b7c93, shininess: 60, specular: 0x8899aa });
+    add(new THREE.CylinderGeometry(spec.radius * 0.94, spec.radius * 0.94, shaftLen, 24), shaftMat(), at(shaftLen / 2), shaftData);
+    add(new THREE.SphereGeometry(spec.radius * 0.94, 16, 12), shaftMat(), at(0), shaftData);
 
-      // Directional orientation marker (radiopaque UF Orange band above C3 for 1-3-3-1 leads)
-      if (spec.levels.includes("seg")) {
-        const mDist = spec.tipOffset + 4 * spec.spacing + 1.0;
-        const mGeo = new THREE.CylinderGeometry(spec.radius * 1.03, spec.radius * 1.03, 0.9, 16, 1, false, -0.45, 0.9);
-        const mMat = new THREE.MeshPhongMaterial({ color: 0x0021a5, emissive: 0x0021a5, emissiveIntensity: 0.4 });
-        const mMesh = new THREE.Mesh(mGeo, mMat);
-        mMesh.quaternion.copy(quat);
-        mMesh.position.set(
-          lead.tip[0] + dir.x * mDist,
-          lead.tip[1] + dir.y * mDist,
-          lead.tip[2] + dir.z * mDist
-        );
-        leadsGroup.add(mMesh);
-      }
-
-      // Render each ring or 106-deg directional arc segment
-      for (const c of list) {
-        const isActive = activeSet.has(c.id);
-        const rOut = spec.radius * (isActive ? 1.12 : 1.05);
-        const cGeo = c.isSegment
+    // Contacts: metal when off, in the lead's color when active, white for anodes
+    for (const c of list) {
+      const isActive = activeSet.has(c.id), isAnode = anodeSet.has(c.id);
+      const rOut = spec.radius * (isActive ? 1.12 : 1.05);
+      const color = isActive ? new THREE.Color(lead.color) : new THREE.Color(isAnode ? 0xffffff : 0xe3b04b);
+      add(
+        c.isSegment
           ? new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 16, 1, false, c.angleStart, c.angleLen)
-          : new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 24);
-        const cMat = new THREE.MeshPhongMaterial({
-          color: isActive ? new THREE.Color(lead.color) : anodeSet.has(c.id) ? 0xf1f1f3 : 0x334155,
-          emissive: isActive ? new THREE.Color(lead.color) : anodeSet.has(c.id) ? 0xf1f1f3 : 0x000000,
-          emissiveIntensity: isActive ? 0.9 : anodeSet.has(c.id) ? 0.5 : 0,
-          shininess: 130,
-          side: THREE.DoubleSide,
-        });
-        const cMesh = new THREE.Mesh(cGeo, cMat);
-        cMesh.quaternion.copy(quat);
-        cMesh.position.set(c.center[0], c.center[1], c.center[2]);
-        cMesh.userData = { kind: "contact", leadIdx: lIdx, contactId: c.id, isSegment: c.isSegment };
-        leadsGroup.add(cMesh);
-        interactiveLeadMeshes.push(cMesh);
-      }
+          : new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 24),
+        new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: isActive ? 0.8 : isAnode ? 0.5 : 0.22, shininess: 130, side: THREE.DoubleSide }),
+        new THREE.Vector3(...c.center),
+        { kind: "contact", leadIdx: lIdx, contactId: c.id, isSegment: c.isSegment },
+      );
+    }
 
-      // Render 3D radiopaque orientation marker C-band above proximal contact for directional (1-3-3-1) leads
-      const mSpec = LEAD_MARKER_SPECS[lead.model];
-      if (mSpec && mSpec.directional) {
-        const mPos = new THREE.Vector3(...lead.tip).addScaledVector(dir, mSpec.markerDistMm);
-        const mGeo = new THREE.CylinderGeometry(spec.radius * 1.18, spec.radius * 1.18, 1.0, 20, 1, false, -(75 * Math.PI) / 180, (150 * Math.PI) / 180);
-        const mMat = new THREE.MeshPhongMaterial({
-          color: 0xfbbf24,
-          emissive: 0xd97706,
-          emissiveIntensity: 0.55,
-          shininess: 140,
-          side: THREE.DoubleSide,
-        });
-        const mMesh = new THREE.Mesh(mGeo, mMat);
-        mMesh.quaternion.copy(quat);
-        mMesh.position.copy(mPos);
-        leadsGroup.add(mMesh);
+    // Orientation markers seen on CT: a C-shaped band, or SenSight's two triangles that face segments B and A
+    const mSpec = LEAD_MARKER_SPECS[lead.model];
+    if (mSpec?.directional) {
+      const mat = () => new THREE.MeshPhongMaterial({ color: 0xfbbf24, emissive: 0xd97706, emissiveIntensity: 0.55, shininess: 140, side: THREE.DoubleSide });
+      const rad = Math.PI / 180;
+      if (mSpec.triangles) {
+        for (const t of mSpec.triangles) {
+          const n = 12, h = 2, r = spec.radius * 1.1, pos = [], idx = [];
+          for (let i = 0; i <= n; i++) for (const row of [0, 1]) {
+            const theta = t.angleDeg * rad + (row ? 0 : (i / n - 0.5) * 130 * rad);
+            pos.push(r * Math.sin(theta), (row - 0.5) * h, r * Math.cos(theta));
+          }
+          for (let i = 0; i < n; i++) idx.push(2 * i, 2 * i + 2, 2 * i + 1);
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+          geo.setIndex(idx);
+          geo.computeVertexNormals();
+          add(geo, mat(), at(t.distMm));
+        }
+      } else {
+        add(new THREE.CylinderGeometry(spec.radius * 1.18, spec.radius * 1.18, 1, 20, 1, false, -75 * rad, 150 * rad), mat(), at(mSpec.markerDistMm));
       }
+    }
+
+    if (labelSide) {
+      spec.levels.forEach((_, lvl) => {
+        const here = list.filter((c) => c.level === lvl);
+        const on = here.filter((c) => activeSet.has(c.id));
+        const text = !on.length ? `C${lvl}` : on.length === here.length ? `C${lvl}` : on.map((c) => c.id).join(" ");
+        const label = textSprite(text, on.length ? lead.color : "#f1f1f3");
+        label.position.set(...here[0].center);
+        label.center.set(labelSide < 0 ? 1.35 : -0.35, 0.5);
+        group.add(label);
+      });
+      const name = textSprite(lead.id === "left" ? "Left" : "Right", lead.color);
+      name.position.copy(at(spec.tipOffset + spec.levels.length * spec.spacing + 1.5));
+      name.center.set(labelSide < 0 ? 1.35 : -0.35, 0.5);
+      group.add(name);
+    }
+  }
+
+  function rebuildLeads3D() {
+    disposeGroup(leadsGroup);
+    interactiveLeadMeshes = [];
+    leads.forEach((lead, i) => {
+      if (lead.enabled) drawLead(leadsGroup, lead, i, { pick: interactiveLeadMeshes, labelSide: contactLabelSide(lead) });
     });
-
     rebuildVtaMeshes();
+    refreshNativeLeads();
+  }
+
+  /** Which way a lead's contact labels go on screen in the contacts view: away from the other lead. 0 for no labels. */
+  function contactLabelSide(lead) {
+    if (!contactsView) return 0;
+    return lead.tip[0] * contactsSign < 0 ? -1 : 1;
+  }
+  let contactsSign = 1; // 1 when the patient's right is on the right of the screen
+
+  // ---- Contacts view and native space ----
+  const sceneLeads = () => (viewMode === "native" ? nativeLeads : leads).filter((l) => l?.enabled);
+
+  /** Points the camera at the contacts of the leads in view, square to their shafts. */
+  function frameContacts(only = null) {
+    const list = sceneLeads().filter((l) => !only || l.id === only);
+    if (!list.length) return;
+    const pts = [], mean = new THREE.Vector3();
+    for (const lead of list) {
+      const c = getLeadContacts(lead);
+      c.list.forEach((x) => pts.push(new THREE.Vector3(...x.center)));
+      mean.add(c.dir);
+    }
+    const box = new THREE.Box3().setFromPoints(pts), mid = box.getCenter(new THREE.Vector3());
+    const reach = Math.max(6, ...pts.map((p) => p.distanceTo(mid))) + 1.5;
+    // Square to the shafts and to the left-right axis; from behind and above when there is a choice
+    const n = new THREE.Vector3(1, 0, 0).cross(mean);
+    if (n.lengthSq() < 1e-3) n.set(0, -1, 0);
+    n.normalize();
+    if (n.z - 0.6 * n.y < 0) n.negate();
+    const w = viewport.clientWidth || 800, h = viewport.clientHeight || 520;
+    const free = viewMode === "compare" ? 0.42 : Math.max(0.35, (w - 2 * Math.abs(curDrawerOffsetPx)) / w);
+    const half = Math.tan((camera.fov * Math.PI) / 360) * Math.min(1, (free * w * 0.8) / h);
+    camera.position.copy(mid).addScaledVector(n, reach / half + 2);
+    controls.target.copy(mid);
+    controls.update();
+    camera.updateMatrixWorld();
+    contactsSign = camera.matrixWorld.elements[0] < 0 ? -1 : 1;
+  }
+
+  function setContactsView(on, frame = on) {
+    contactsView = on;
+    root.querySelector("#fdbs-contacts-view").classList.toggle("active", on);
+    if (frame) frameContacts();
+    nativeScene.setCloseUp(on);
+    if (brainShellMat) brainShellMat.opacity = on ? Math.min(0.04, brainOpacity) : brainOpacity;
+    rebuildLeads3D();
+    refreshNativeAtlas();
+  }
+
+  let native = null, nativeJob = null, nativeError = "", nativeProgress = null;
+  let nativeLeads = [], nativeShift = {}, showMappedAtlas = true, nativePanelOpen = true;
+  const nativeScene = createNativeScene(THREE, {
+    disposeGroup,
+    drawLead: (group, lead, i) => {
+      drawLead(group, lead, i, { labelSide: contactLabelSide(lead) });
+      const vta = vtaResults.get(lead.id);
+      if (!vta?.mesh.positions.length) return;
+      const mesh = vtaSurface(vta.mesh.positions.slice(), vta.mesh.indices, new THREE.Color(lead.color), contactsView ? 0.14 : 0.36);
+      mesh.quaternion.copy(leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0).quat);
+      mesh.position.set(...lead.tip);
+      mesh.renderOrder = 9;
+      group.add(mesh);
+    },
+  });
+  const nativePanel = root.querySelector("#fdbs-native-panel");
+  const leadAxes = (ring, arc, rot) => {
+    const { dir, quat } = leadBasis(ring, arc, rot);
+    return { dir: dir.toArray(), side: new THREE.Vector3(0, 0, 1).applyQuaternion(quat).toArray() };
+  };
+
+  function refreshNativeLeads() {
+    if (!native || viewMode === "atlas") return;
+    nativeLeads = leads.map((l) => (l.enabled ? nativeLead(l, native, patient.leadRes, leadAxes) : null));
+    // How far each contact drawn in atlas space lands from its true place
+    nativeShift = {};
+    leads.forEach((l, i) => {
+      if (!nativeLeads[i]) return;
+      const a = getLeadContacts(l).list, b = getLeadContacts(nativeLeads[i]).list;
+      const moved = native.toScene(Float32Array.from(a.flatMap((c) => c.center)));
+      nativeShift[l.id] = b.map((c, k) => Math.hypot(...c.center.map((v, d) => v - moved[3 * k + d])));
+    });
+    nativeScene.setLeads(nativeLeads);
+  }
+
+  function refreshNativeAtlas() {
+    if (!native || viewMode === "atlas") return;
+    const shown = showMappedAtlas ? structEntries.filter((e) => e.mesh.visible) : [];
+    nativeScene.setAtlas(shown.map((e) => {
+      if (e.nativeOf !== native) {
+        e.nativePos = native.toScene(e.mesh.geometry.attributes.position.array);
+        e.nativeOf = native;
+      }
+      return { positions: e.nativePos, indices: e.mesh.geometry.index.array, color: e.meta.color };
+    }), contactsView ? 0.2 : 0.45);
+  }
+
+  function renderNativePanel() {
+    nativePanel.classList.toggle("open", viewMode !== "atlas");
+    if (viewMode === "atlas") return;
+    const mm = (v) => `${v.toFixed(1)} mm`;
+    const open = nativePanel.querySelector("details")?.open;
+    let body = "";
+    if (nativeJob) {
+      body = `<div class="fdbs-busy-banner"><div class="fdbs-spinner"></div><span id="fdbs-native-step">${nativeProgress?.step || "Starting"} ${Math.round(100 * (nativeProgress?.p || 0))}%</span></div>
+        <div class="fdbs-note">This takes about 20 seconds with the fast model. Your scans stay on this computer.</div>`;
+    } else if (nativeError) {
+      body = `<div class="fdbs-note">${nativeError}</div>`;
+    } else if (native) {
+      const layers = LAYERS.filter((l) => nativeScene.has(l.id)).reverse();
+      const shiftRows = leads.filter((l) => nativeShift[l.id]).map((l, i) => {
+        const v = nativeShift[l.id];
+        return `<tr><td>${l.label}</td><td>${mm(v[0])}</td><td>${mm(v[v.length - 1])}</td></tr>`;
+      }).join("");
+      const deep = (native.agreement || []).filter((r, i) => [7, 8, 9, 10, 13, 5].includes(i) && Number.isFinite(r.offsetMm));
+      body = `
+        ${layers.map((l) => `<div class="fdbs-layer-row"><label><input type="checkbox" data-layer="${l.id}" ${nativeScene.state[l.id].on ? "checked" : ""}/>${l.name}</label>
+          <input type="range" min="0.03" max="1" step="0.01" data-opacity="${l.id}" value="${nativeScene.state[l.id].opacity}" aria-label="${l.name} opacity"/></div>`).join("")}
+        <div class="fdbs-layer-row"><label><input type="checkbox" id="fdbs-native-atlas" ${showMappedAtlas ? "checked" : ""}/>Atlas nuclei, fitted to this brain</label></div>
+        <details ${open ? "open" : ""}><summary>Accuracy</summary>
+          ${shiftRows ? `<table><tr><th>Contacts drawn in atlas space are off by</th><th>lowest</th><th>top</th></tr>${shiftRows}</table>` : ""}
+          ${deep.length ? `<table><tr><th>Atlas mapping against this MRI</th><th>offset</th><th>overlap</th></tr>
+            ${deep.map((r) => `<tr><td>${r.name}</td><td>${mm(r.offsetMm)}</td><td>${Math.round(100 * r.dice)}%</td></tr>`).join("")}</table>` : ""}
+          <div class="fdbs-note">Offset is the distance between the center brainchop finds on this MRI and the center the atlas mapping predicts, both sides together. A nearly perfect mapping (the demo case) still reads 0.3 to 1.9 mm and 75 to 90%. Brainchop does not label the STN or dentate nucleus, so those shapes come from the atlas. For research use.</div>
+          ${native.quality === "fast" ? `<button class="fdbs-btn" id="fdbs-native-full">Use the full model (about a minute)</button>` : ""}
+        </details>`;
+    }
+    nativePanel.innerHTML = `<button class="fdbs-native-title" aria-expanded="${nativePanelOpen}">Native space<svg class="fdbs-i" viewBox="0 0 24 24" aria-hidden="true"><path d="${nativePanelOpen ? "m18 15-6-6-6 6" : "m6 9 6 6 6-6"}"/></svg></button>${nativePanelOpen || !native || nativeJob ? body : ""}`;
+    nativePanel.querySelector(".fdbs-native-title").addEventListener("click", () => { nativePanelOpen = !nativePanelOpen; renderNativePanel(); });
+    nativePanel.querySelectorAll("[data-layer]").forEach((el) => el.addEventListener("change", () => {
+      nativeScene.state[el.dataset.layer].on = el.checked;
+      nativeScene.applyLayers();
+    }));
+    nativePanel.querySelectorAll("[data-opacity]").forEach((el) => el.addEventListener("input", () => {
+      nativeScene.state[el.dataset.opacity].opacity = parseFloat(el.value);
+      nativeScene.applyLayers();
+    }));
+    nativePanel.querySelector("#fdbs-native-atlas")?.addEventListener("change", (e) => { showMappedAtlas = e.target.checked; refreshNativeAtlas(); });
+    nativePanel.querySelector("#fdbs-native-full")?.addEventListener("click", () => ensureNative("full"));
+  }
+
+  /** Builds the native view for the current scans when it is missing or out of date. */
+  async function ensureNative(quality = native?.quality || "fast") {
+    if (nativeJob) return;
+    nativeError = "";
+    if (!patient.mriVol || !patient.normRes) {
+      nativeError = "Load the pre-op MRI and post-op scan, then run the full pipeline. The native view needs both.";
+      renderNativePanel();
+      return;
+    }
+    if (native && !native.stale() && native.quality === quality) return;
+    const mri = patient.mriVol;
+    const labels = native && native.mri === mri && native.quality === quality ? native.labels : null;
+    const job = buildNative(patient, mniRefVol, {
+      quality, labels,
+      onProgress: (step, p) => {
+        nativeProgress = { step, p };
+        const el = nativePanel.querySelector("#fdbs-native-step");
+        if (el) el.textContent = `${step} ${Math.round(100 * p)}%`;
+      },
+    });
+    nativeJob = job;
+    renderNativePanel();
+    try {
+      const built = await job;
+      if (patient.mriVol !== mri) return; // cleared or replaced meanwhile
+      native = Object.assign(built, { mri });
+      nativeScene.setAnatomy(native.surfaces);
+      if (viewMode !== "atlas") {
+        refreshNativeLeads();
+        refreshNativeAtlas();
+        if (contactsView) { frameContacts(); refreshNativeLeads(); }
+      }
+    } catch (err) {
+      console.error("[Fixelead] Native view", err);
+      nativeError = `The native view could not be built: ${err.message}`;
+    } finally {
+      nativeJob = null;
+      renderNativePanel();
+    }
+    if (native?.stale() && viewMode !== "atlas") ensureNative();
+  }
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    root.querySelectorAll("[data-space]").forEach((b) => b.classList.toggle("active", b.dataset.space === mode));
+    viewport.dataset.space = mode;
+    tooltip.style.display = "none";
+    if (mode !== "atlas") detachGizmo();
+    nativePanelOpen = mode === "native"; // side by side needs the room
+    onResize();
+    renderNativePanel();
+    if (mode === "atlas") return;
+    ensureNative();
+    refreshNativeLeads();
+    refreshNativeAtlas();
+    renderNativePanel();
+  }
+
+  function clearNative() {
+    native = null; nativeError = ""; nativeLeads = []; nativeShift = {};
+    nativeScene.clear();
+    for (const e of structEntries) { e.nativePos = null; e.nativeOf = null; }
+  }
+
+  root.querySelectorAll("[data-space]").forEach((b) => b.addEventListener("click", () => {
+    setViewMode(b.dataset.space);
+    if (contactsView) { frameContacts(); rebuildLeads3D(); }
+    else if (b.dataset.space !== "atlas") { camera.position.set(-150, -330, 95); controls.target.set(0, -15, -5); controls.update(); }
+  }));
+  root.querySelector("#fdbs-contacts-view").addEventListener("click", () => setContactsView(!contactsView));
+
+  /** Draws the current view. Side by side uses one camera for both halves, so they turn together. */
+  function renderScene() {
+    if (viewMode !== "compare") {
+      renderer.render(viewMode === "native" ? nativeScene.scene : scene, camera);
+      return;
+    }
+    const w = viewport.clientWidth || 800, h = viewport.clientHeight || 520;
+    const x0 = Math.max(0, -2 * curDrawerOffsetPx), half = (w - Math.abs(2 * curDrawerOffsetPx)) / 2;
+    const { aspect, zoom } = camera;
+    camera.clearViewOffset();
+    camera.aspect = half / h;
+    camera.zoom = Math.min(1, half / (w / 2)); // keeps the same content when the controls take part of the width
+    camera.updateProjectionMatrix();
+    renderer.setScissorTest(true);
+    [nativeScene.scene, scene].forEach((sc, i) => {
+      renderer.setViewport(x0 + i * half, 0, half, h);
+      renderer.setScissor(x0 + i * half, 0, half, h);
+      renderer.render(sc, camera);
+    });
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, w, h);
+    Object.assign(camera, { aspect, zoom });
+    applyCameraCentering(curDrawerOffsetPx);
+    viewport.style.setProperty("--fdbs-split", `${x0 + half}px`);
+    ["#fdbs-tag-native", "#fdbs-tag-atlas"].forEach((id, i) => { root.querySelector(id).style.left = `${x0 + (i + 0.5) * half}px`; });
   }
 
   // ---- Volume of tissue activated ----
@@ -1817,7 +2090,7 @@ function render({ model, el }) {
   }
   let vtaWorker = null, vtaCheckWorker = null;
 
-  const vtaSpec = (lead) => LEAD_MODELS[lead.model] || LEAD_MODELS["Boston Vercise Cartesia (1-3-3-1)"];
+  const vtaSpec = (lead) => LEAD_MODELS[lead.model] || LEAD_MODELS[DEFAULT_LEAD];
   const vtaKey = (lead) => JSON.stringify([lead.model, vtaModel.method, engineStim(lead, vtaModel)]);
   const vtaPending = (lead) => lead.enabled && !vtaErrors.has(lead.id) && vtaResults.get(lead.id)?.key !== vtaKey(lead);
 
@@ -1861,13 +2134,13 @@ function render({ model, el }) {
   function vtaFocused() { return activeTab === "vta" && vtaModel.focus && !overlapView.on; }
 
   function rebuildVtaMeshes() {
-    const focus = vtaFocused();
+    const focus = vtaFocused() || contactsView;
     tractsGroup.visible = !focus;
     for (const en of structEntries) en.mat.opacity = focus ? Math.min(0.14, atlasOpacity) : atlasOpacity;
     for (const m of vtaGroup.children) { m.geometry.dispose(); m.material.dispose(); }
     vtaGroup.clear();
     for (const v of vtaShapes()) {
-      const surface = vtaSurface(v.worldPositions, v.result.mesh.indices, new THREE.Color(v.lead.color), 0.42);
+      const surface = vtaSurface(v.worldPositions, v.result.mesh.indices, new THREE.Color(v.lead.color), contactsView ? 0.14 : 0.42);
       surface.renderOrder = 3; // over the brain shell
       vtaGroup.add(surface);
     }
@@ -2571,6 +2844,8 @@ function render({ model, el }) {
         setLog(`Parsing Post-op scan (${fileList.length} file${fileList.length > 1 ? "s" : ""})...`);
         try {
           patient.ctVol = await parseMedicalImageFiles(fileList, (m) => setLog(m));
+          if (patient.isDemo) for (const ld of leads) setLeadModel(ld, DEFAULT_LEAD);
+          patient.isDemo = false;
           patient.postopModality = detectPostopModality(patient.ctVol);
           setLog(`Loaded Post-op (${patient.postopModality.toUpperCase()}): <b>${patient.ctVol.name}</b> (${patient.ctVol.shape.join("×")}, ${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("×")} mm). Ready to run pipeline.`);
         } catch (err) { setLog(`Error: ${err.message}`); }
@@ -2598,6 +2873,7 @@ function render({ model, el }) {
         });
       }
 
+      const setLeadModel = (ld, model) => { ld.model = model; normalizeActiveContacts(ld); };
       const loadDemo = async (mod) => {
         if (!mniRefVol) { setLog("2mm MNI reference volume not loaded."); return; }
         patient.busy = true; setLog(`Generating synthetic native Pre-op MRI + shifted Post-op ${mod.toUpperCase()} with bilateral STN electrodes...`);
@@ -2606,6 +2882,8 @@ function render({ model, el }) {
         patient.mriVol = demo.mriVol;
         patient.ctVol = demo.ctVol;
         patient.postopModality = mod;
+        patient.isDemo = true;
+        for (const ld of leads) setLeadModel(ld, "Boston Vercise Cartesia (1-3-3-1)"); // the lead the demo CT is made with
         patient.busy = false;
         setLog(`Synthetic native <b>Post-op ${mod.toUpperCase()}</b> case loaded. Click <b>Run full pipeline</b> to co-register, normalize and fit the leads.`);
         renderSidebar();
@@ -2787,6 +3065,8 @@ function render({ model, el }) {
             }
           }
           patient.statusLog = lines.join("<br/>");
+          if (patient.leadRes?.left || patient.leadRes?.right) setContactsView(true);
+          if (viewMode !== "atlas") ensureNative();
         } catch (err) {
           patient.statusLog = `Pipeline error: ${err.message}`;
         }
@@ -3930,7 +4210,7 @@ function render({ model, el }) {
       optCard.querySelector("#s-op").addEventListener("input", (e) => {
         atlasOpacity = parseFloat(e.target.value);
         optCard.querySelector("#v-op").textContent = `${Math.round(atlasOpacity * 100)}%`;
-        for (const en of structEntries) en.mat.opacity = atlasOpacity;
+        rebuildVtaMeshes(); // sets the atlas opacity for the current view
       });
       optCard.querySelector("#s-con").addEventListener("input", (e) => {
         mriContrast.contrast = parseFloat(e.target.value);
@@ -4832,6 +5112,7 @@ function render({ model, el }) {
 
   renderer.domElement.addEventListener("pointerdown", (e) => {
     pointerDownXY = [e.clientX, e.clientY];
+    if (viewMode !== "atlas") return;
     updateMouse(e);
     raycaster.setFromCamera(mouse, camera);
 
@@ -4874,6 +5155,17 @@ function render({ model, el }) {
   renderer.domElement.addEventListener("pointermove", (e) => {
     const rect = updateMouse(e);
     raycaster.setFromCamera(mouse, camera);
+    if (viewMode !== "atlas") {
+      const hit = viewMode === "native" && !e.buttons &&
+        raycaster.intersectObjects(nativeScene.meshes().filter((m) => m.visible && m.userData.name), false)[0];
+      tooltip.style.display = hit ? "block" : "none";
+      if (hit) {
+        tooltip.style.left = `${e.clientX - rect.left + 12}px`;
+        tooltip.style.top = `${e.clientY - rect.top + 12}px`;
+        tooltip.innerHTML = `<div style="font-weight:500;">${hit.object.userData.name}</div><div style="font-size:12px;color:var(--muted);">Labelled on this MRI by brainchop</div>`;
+      }
+      return;
+    }
 
     if (draggingLeadIdx >= 0) {
       if (raycaster.ray.intersectPlane(dragPlane, dragIntersect)) {
@@ -4991,7 +5283,7 @@ function render({ model, el }) {
       return;
     }
     // Left-click only (e.button === 0) for contact activation, gizmo, and ROI click
-    if (e.button !== 0) return;
+    if (e.button !== 0 || viewMode !== "atlas") return;
     const moved = Math.hypot(e.clientX - pointerDownXY[0], e.clientY - pointerDownXY[1]);
     if (moved < 5) {
       updateMouse(e);
@@ -5196,6 +5488,7 @@ function render({ model, el }) {
   function applyClinicalPreset(name) {
     const p = CLINICAL_PRESETS[name];
     if (!p) return;
+    if (contactsView) setContactsView(false);
     leads = JSON.parse(JSON.stringify(p.leads));
     leads.forEach(normalizeActiveContacts);
     activeLeadIdx = 0;
@@ -5284,7 +5577,7 @@ function render({ model, el }) {
   root.querySelector("#fdbs-export-png")?.addEventListener("click", () => {
     exportWrap.classList.remove("open");
     const a = document.createElement("a");
-    a.href = captureAnnotated3DDataURL();
+    a.href = viewMode === "atlas" ? captureAnnotated3DDataURL() : (renderScene(), renderer.domElement.toDataURL("image/png"));
     a.download = "Fixelead_Scene.png";
     a.click();
   });
@@ -5625,6 +5918,10 @@ function render({ model, el }) {
     patient.normRes = null;
     patient.warpField = null;
     patient.leadRes = null;
+    patient.isDemo = false;
+    clearNative();
+    setViewMode("atlas");
+    setContactsView(false);
     patient.mriToCtMat = mat4Identity();
     patient.mniToNativeMriMat = mat4Identity();
     patient.sliceSource = "7t";
@@ -5677,9 +5974,7 @@ function render({ model, el }) {
       else if (k === "right") { camera.position.set(56, -12, 4); controls.target.set(0, -12, -6); }
       else if (k === "sup") { camera.position.set(0, -14, 58); controls.target.set(0, -12, -6); }
       else if (k === "focus") {
-        const c = getActiveLeadCentroid(leads[activeLeadIdx]);
-        controls.target.set(c[0], c[1], c[2]);
-        camera.position.set(c[0] + (c[0] < 0 ? -24 : 24), c[1] - 20, c[2] + 8);
+        frameContacts(leads[activeLeadIdx].id);
       }
       controls.update();
     });
@@ -5742,8 +6037,8 @@ function render({ model, el }) {
 
     controls.update();
     updatePulseFX(dtSec);
-    updateAnnotationsScreen();
-    renderer.render(scene, camera);
+    if (viewMode === "atlas") updateAnnotationsScreen();
+    renderScene();
   }
 
   fetch(new URL("../cache/vta_benchmark.json", import.meta.url))

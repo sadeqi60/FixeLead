@@ -69,6 +69,8 @@ const SECTIONS = [
     entries: [
       e("leadfit", "Trajectory and tip", "fischler1981 husch2018", "Random sample consensus for the line, then a tip search on the intensity profile in the style of PaCER. This is not the PaCER software."),
       e("warpdrive", "Mini-WarpDrive", "oxenford2024", "A single Gaussian-weighted shift. WarpDrive itself does much more."),
+      e("native_view", "Native view and mapping check", "masoud2023 plis2024 fani2026 gibson1998 dice1945",
+        "Brain and deep structures are labelled by brainchop (version 1.2.1, MIT license) in the browser. The head surface comes from the MRI and the skull from the CT. Research use only."),
       e("leaddbs", "Lead-DBS", "horn2015 horn2019 neudorfer2023", "The established toolbox for this workflow, and the source of most of the atlas files."),
     ],
   },

@@ -8,6 +8,7 @@ pub mod cerebnet;
 pub mod elastix;
 pub mod fireants;
 pub mod leads;
+pub mod native;
 pub mod orientation;
 pub mod rigid_affine;
 pub mod unigradicon;
@@ -23,6 +24,7 @@ use crate::cerebnet::run_cerebnet_registration;
 use crate::elastix::{run_elastix_bspline, ElastixConfig};
 use crate::fireants::{run_fireants, FireANTsConfig};
 use crate::leads::{reconstruct_ct, reconstruct_mri, LeadScan, Mapping};
+use crate::native::{label_agreement, tissue_surface, Tissue};
 use crate::orientation::{estimate_lead_orientation_ct_ex_rust, map_mni_to_ct_world, resample_u8, OrientationResult, WarpNudge};
 use crate::rigid_affine::{coregister_rigid_6dof, normalize_affine_12dof, RigidAffineResult, MNI_BRAIN_ROI, TEMPLATE_SHELL_MM};
 use crate::unigradicon::run_unigradicon_masked;
@@ -964,6 +966,62 @@ pub unsafe extern "C" fn resample_subcortex_rust(
         s.resampled_u8 = out;
         s.resampled_u8.len()
     })
+}
+
+/// Surface of a tissue in scene coordinates, left in the f32 result: vertex count, positions, then triangle indices as
+/// raw bits. `kind`: 0 the labels in `mask`, 1 everything inside `threshold`, 2 bone above `threshold` and outside the
+/// labelled brain `labels`. `bounds` is the scene box as two corners.
+///
+/// # Safety
+/// The matrices must point to 16 readable values and `bounds` to 6.
+#[no_mangle]
+pub unsafe extern "C" fn native_surface(
+    scan: u32, scene_to_scan: *const f64, kind: u32, mask: u32, threshold: f32,
+    labels: u32, scene_to_labels: *const f64, bounds: *const f64, h: f64, sigma_mm: f64,
+) {
+    let (v, l) = (vol(scan), vol(labels));
+    let (m, lm) = (to_mat16(slice_f64(scene_to_scan, 16)), to_mat16(slice_f64(scene_to_labels, 16)));
+    let tissue = match kind {
+        0 => Tissue::Labels(mask),
+        1 => Tissue::Filled(threshold),
+        _ => Tissue::Bone(threshold, Some((&*l, &lm))),
+    };
+    let b = slice_f64(bounds, 6);
+    let (pos, tri) = tissue_surface(&v, &m, tissue, [b[0], b[1], b[2]], [b[3], b[4], b[5]], h, sigma_mm);
+    let mut out = Vec::with_capacity(1 + pos.len() + tri.len());
+    out.push((pos.len() / 3) as f32);
+    out.extend(pos);
+    out.extend(tri.into_iter().map(f32::from_bits));
+    STATE.with(|s| s.borrow_mut().out_f32 = out);
+}
+
+/// Atlas points moved through the current warp and nudge, then `matrix`. Left in the f32 result.
+///
+/// # Safety
+/// `pts` must point to `n` xyz triples and `matrix` to 16 values.
+#[no_mangle]
+pub unsafe extern "C" fn map_points(pts: *const f32, n: usize, matrix: *const f64) {
+    let m = to_mat16(slice_f64(matrix, 16));
+    let (warp, nudge) = take_warp();
+    let out = slice_f32(pts, 3 * n)
+        .chunks(3)
+        .flat_map(|p| map_mni_to_ct_world(&m, warp.as_ref(), nudge.as_ref(), p[0] as f64, p[1] as f64, p[2] as f64))
+        .map(|c| c as f32)
+        .collect();
+    STATE.with(|s| s.borrow_mut().out_f32 = out);
+}
+
+/// How the mapped template labels compare with the patient's. See `label_agreement`; left in the f64 result.
+///
+/// # Safety
+/// Both matrices must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn native_agreement(labels: u32, template: u32, scene_to_labels: *const f64, mni_to_scene: *const f64, n: usize) {
+    let (scan, matrix) = (to_mat16(slice_f64(scene_to_labels, 16)), to_mat16(slice_f64(mni_to_scene, 16)));
+    let (warp, nudge) = take_warp();
+    let map = Mapping { matrix: &matrix, warp: warp.as_ref(), nudge: nudge.as_ref() };
+    let out = label_agreement(&vol(labels), &scan, &vol(template), &map, n, 1.0);
+    STATE.with(|s| s.borrow_mut().out_f64 = out);
 }
 
 #[cfg(test)]

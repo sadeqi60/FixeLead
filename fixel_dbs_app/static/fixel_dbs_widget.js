@@ -23,6 +23,7 @@ import {
 import { createQCInspector } from "./qc_inspector.js";
 import { atlasEntry, atlasRefs, citeLinks, createReferencesView, sourcesCard } from "./references.js";
 import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overlap_panel.js";
+import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=3";
 import { sampleBox } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
 
@@ -344,6 +345,7 @@ function render({ model, el }) {
         <div id="fdbs-preset-host"></div>
         <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T slices</button>
         <button class="fdbs-btn fdbs-btn-qc" id="fdbs-open-qc" title="Open Fixelead Registration QC">Registration QC</button>
+        <button class="fdbs-btn" id="fdbs-open-conn" title="Which pathways and cortical areas the VTA reaches" aria-pressed="false">Connectome</button>
         <button class="fdbs-btn" id="fdbs-open-refs" title="Papers, atlases and software behind Fixelead">References</button>
         <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Show or hide moving signals along the tracts">Signal effects</button>
         <div class="fdbs-export-wrap" id="fdbs-export-wrap">
@@ -407,6 +409,8 @@ function render({ model, el }) {
           <div class="fdbs-hud-stats" id="fdbs-stats">Starting 3D view</div>
           <div class="fdbs-tooltip" id="fdbs-tooltip"></div>
           <div class="fdbs-tooltip" id="fdbs-contact-ctx" style="pointer-events:auto;z-index:65;min-width:250px;max-width:340px;"></div>
+
+          <aside class="fdbs-connectome" id="fdbs-connectome" aria-label="Connectome" hidden></aside>
 
           <div class="fdbs-drawer-wrap" id="fdbs-drawer-wrap">
             <button class="fdbs-drawer-launcher" id="fdbs-drawer-launcher" title="Hover or click to open Controls">
@@ -1991,7 +1995,7 @@ function render({ model, el }) {
 
   /** In the overlap view draw only the streamlines that are hit, unless the whole tract is wanted. */
   function setDrawnLines(te) {
-    const only = overlapView.on && !overlapView.whole && te.activatedCount > 0;
+    const only = (connectomeFocus || (overlapView.on && !overlapView.whole)) && te.activatedCount > 0;
     if (!only) { if (te.geo.index) te.geo.setIndex(null); return; }
     const per = (te.meta.nPts - 1) * 2, idx = new Uint32Array(te.activatedCount * per);
     te.activatedLineIndices.forEach((l, k) => { for (let i = 0; i < per; i++) idx[k * per + i] = l * per + i; });
@@ -2008,12 +2012,123 @@ function render({ model, el }) {
     applyStructVis();
     for (const te of tractEntries) {
       const t = te.meta, inGroup = activeGroups.has(t.group) && visibleHemi[t.hemi];
-      te.lines.visible = overlapView.on
+      te.lines.visible = connectomeFocus
+        ? atlasOf(t) === "focus_2026" && connectomeFocus.has(t.id) && te.activatedCount > 0
+        : overlapView.on
         ? Boolean(overlapView.tracts && te.activatedCount > 0 && overlapKeeps(t))
         : tractsMode === "activated" ? (inGroup && te.activatedCount > 0) : inGroup;
       setDrawnLines(te);
     }
   }
+
+  // ---- Connectome view ----
+  const connectomeHost = root.querySelector("#fdbs-connectome");
+  let connectomeOpen = false, connectomePanel = null, connectomeConns = null, connectomeFocus = null; // focus: tract ids shown alone
+  let cortexMap = null, cortexOn = true, cortexPeak = null;
+  let contactProfile = { key: "", contacts: [], rows: [], error: null };
+  let contactTimer = null, contactBusy = false;
+
+  const profileLead = () => { const l = leads[activeLeadIdx]; return l?.enabled ? l : null; };
+  const profileKey = (l) => JSON.stringify([l.id, l.model, vtaModel.method, { ...engineStim(l, vtaModel), cathodes: 0, anodes: 0 }, l.tip, l.ringDeg, l.arcDeg, l.rotDeg || 0]);
+
+  function paintCortex() {
+    if (!cortexMap) return;
+    cortexMap.mesh.visible = connectomeOpen && cortexOn;
+    brainShellMat.specular.set(cortexMap.mesh.visible ? "#000000" : "#ffffff"); // colored reflections would read as part of the scale
+    cortexPeak = cortexOn ? cortexMap.update((te) => !connectomeFocus || connectomeFocus.has(te.meta.id)) : null;
+  }
+
+  function updateConnectome() {
+    if (!connectomeOpen) return;
+    paintCortex();
+    connectomePanel?.refresh();
+    scheduleContactProfile();
+  }
+
+  /** Reach of each contact on the selected lead when it is the only cathode. */
+  function scheduleContactProfile() {
+    clearTimeout(contactTimer);
+    const lead = profileLead();
+    if (!connectomeOpen || !lead) return;
+    const key = profileKey(lead), contacts = getLeadContacts(lead).list.map((c) => c.id);
+    if (contactProfile.key !== key) { contactProfile = { key, contacts, rows: [], error: null }; connectomePanel?.refresh(); }
+    if (contactProfile.error || contactProfile.rows.length === contacts.length) return;
+    contactTimer = setTimeout(runContactProfile, 400);
+  }
+
+  async function runContactProfile() {
+    if (contactBusy) return; // the running pass starts the next one when it finishes
+    contactBusy = true;
+    const job = contactProfile, lead = profileLead();
+    const current = () => connectomeOpen && contactProfile === job && profileLead() === lead && profileKey(lead) === job.key;
+    try {
+      const method = vtaModel.method;
+      const worker = method === "axon" ? (vtaCheckWorker ||= makeVtaWorker()) : (vtaWorker ||= makeVtaWorker());
+      for (const id of job.contacts) {
+        if (!lead || !current()) break;
+        if (job.rows.some((r) => r.id === id)) continue;
+        const res = await worker.run({ type: "estimate", spec: vtaSpec(lead), stim: { ...engineStim(lead, vtaModel), cathodes: [id], anodes: [] }, method });
+        if (!current()) break;
+        const shapes = vtaShapes((l) => (l === lead ? res : null)), hits = new Map();
+        for (const c of connectomeConns) for (const { te, id: tract } of c.tracts) {
+          const near = shapes.filter((v) => boxesMeet(te.meta.bbox, v));
+          let n = 0;
+          if (near.length) for (let l = 0; l < te.meta.nLines; l++) if (lineHit(te, l, near)) n++;
+          if (n) hits.set(tract, n);
+        }
+        job.rows.push({ id, hits });
+        connectomePanel?.refresh();
+      }
+    } catch (err) {
+      console.error("[Fixelead] Contact comparison failed", err);
+      job.error = err.message;
+      connectomePanel?.refresh();
+    } finally {
+      contactBusy = false;
+    }
+    scheduleContactProfile();
+  }
+
+  function setConnectomeOpen(open) {
+    connectomeOpen = open;
+    connectomeHost.hidden = !open;
+    viewport.classList.toggle("conn-open", open);
+    const btn = root.querySelector("#fdbs-open-conn");
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-pressed", String(open));
+    if (!open) {
+      clearTimeout(contactTimer);
+      connectomePanel?.clearFocus();
+      paintCortex();
+      return;
+    }
+    if (!connectomePanel) {
+      connectomeConns = buildConnections(tractEntries.filter((te) => atlasOf(te.meta) === "focus_2026")).connections;
+      if (brainShellMesh) { cortexMap = createCortexMap(THREE, brainShellMesh, connectomeConns); brainGroup.add(cortexMap.mesh); }
+      connectomePanel = createConnectomePanel(connectomeHost, {
+        connections: connectomeConns,
+        status: () => !leads.some((l) => l.enabled) ? "No lead is on" : !vtaShapes().length ? (leads.some(vtaPending) ? "Solving the VTA" : "No VTA to show") : "",
+        onFocus: (ids) => {
+          connectomeFocus = ids;
+          applyOverlapView();
+          rebuildPulseFX();
+          paintCortex();
+        },
+        onCortex: (on) => { cortexOn = on; paintCortex(); },
+        cortexPeak: () => cortexPeak,
+        onWholeBrain: () => { camera.position.set(-70, -190, 290); controls.target.set(0, -12, 10); controls.update(); },
+        lead: profileLead,
+        profile: () => {
+          const active = new Set(profileLead() ? normalizeActiveContacts(profileLead()) : []);
+          return { ...contactProfile, contacts: contactProfile.contacts.map((id) => ({ id, active: active.has(id) })) };
+        },
+        sources: () => sourcesCard([atlasEntry("focus_2026")], "atlases", openReferences),
+        onClose: () => { setConnectomeOpen(false); btn.focus(); },
+      });
+    }
+    updateConnectome();
+  }
+  root.querySelector("#fdbs-open-conn").addEventListener("click", () => setConnectomeOpen(!connectomeOpen));
 
   // ---- Overlap of every VTA method, for the Overlap tab ----
   let methodOverlap = { key: "", rows: [] };
@@ -2164,6 +2279,7 @@ function render({ model, el }) {
 
     applyOverlapView();
     rebuildPulseFX();
+    updateConnectome();
 
     const dt = (performance.now() - t0).toFixed(1);
     const activeLead = leads[activeLeadIdx];
@@ -5527,6 +5643,7 @@ function render({ model, el }) {
     ["#fdbs-3d-ax", "#fdbs-3d-cor", "#fdbs-3d-sag"].forEach((id) => root.querySelector(id).classList.remove("active"));
 
     overlapView = defaultOverlapView();
+    if (connectomeOpen) setConnectomeOpen(false);
     const defKey = "PD — STN (Bilateral)";
     presetSel.value = defKey;
     const p = CLINICAL_PRESETS[defKey];
@@ -5620,7 +5737,8 @@ function render({ model, el }) {
     // Smoothly glide 3D scene center to remaining open space when Controls drawer opens/closes
     const w = viewport.clientWidth || 800;
     const drawerOpen = drawerWrap.classList.contains("open");
-    const targetOff = drawerOpen ? Math.min(w * 0.25, (sidebarEl.offsetWidth || 382) * 0.5 + 8) : 0;
+    const targetOff = (drawerOpen ? Math.min(w * 0.25, (sidebarEl.offsetWidth || 382) * 0.5 + 8) : 0)
+      - (connectomeOpen && w > 760 ? Math.min(w * 0.25, connectomeHost.offsetWidth * 0.5 + 8) : 0);
     if (Math.abs(targetOff - curDrawerOffsetPx) > 0.25) {
       curDrawerOffsetPx += (targetOff - curDrawerOffsetPx) * Math.min(1, dtSec * 12);
       applyCameraCentering(curDrawerOffsetPx);
@@ -5645,6 +5763,7 @@ function render({ model, el }) {
   return () => {
     cancelAnimationFrame(rafId);
     clearTimeout(vtaCheckTimer);
+    clearTimeout(contactTimer);
     vtaWorker?.stop();
     vtaCheckWorker?.stop();
     ro.disconnect();

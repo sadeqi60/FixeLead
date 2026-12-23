@@ -1723,3 +1723,59 @@
 .fdbs-ov-sub { display: flex; justify-content: space-between; gap: 8px; }
 .fdbs-ov-sub > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fdbs-ov-sub > [title] { flex-shrink: 0; }
+
+/* Connectome: docked on the left so the 3D scene stays in view */
+.fdbs-connectome {
+  position: absolute;
+  top: 72px;
+  left: 16px;
+  bottom: 16px;
+  z-index: 31;
+  width: min(440px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--float-shadow);
+  overflow: hidden;
+}
+.fdbs-connectome[hidden] { display: none; }
+.fdbs-viewport.conn-open :is(.fdbs-hud-dock, .fdbs-hud-stats) { left: 472px; }
+.fdbs-cn-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.fdbs-cn-body > * { flex-shrink: 0; }
+.fdbs-cn-svg { display: block; width: 100%; height: auto; }
+.fdbs-cn-svg text { font: 500 10.5px var(--font); fill: var(--muted); }
+.fdbs-cn-svg .fdbs-cn-side { font-size: 12px; }
+.fdbs-cn-link { fill: none; stroke-linecap: round; cursor: pointer; }
+.fdbs-cn-link.missed { stroke: var(--muted); }
+.fdbs-cn-node { cursor: pointer; outline: none; }
+.fdbs-cn-arc { fill: var(--raised-hover); }
+.fdbs-cn-node.on .fdbs-cn-arc { fill: var(--control); }
+.fdbs-cn-node.on text { fill: var(--text); }
+.fdbs-cn-node:is(.picked, [aria-pressed="true"]) .fdbs-cn-arc { fill: var(--accent); }
+.fdbs-cn-node:is(:hover, :focus-visible) text { fill: var(--text); text-decoration: underline; }
+.fdbs-cn-read { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 64px; font-size: 13px; }
+.fdbs-cn-read b { font-size: 14px; font-weight: 500; }
+.fdbs-cn-read span { color: var(--muted); }
+.fdbs-cn-scale { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--muted); }
+/* The one gradient here is the color scale of the surface map */
+.fdbs-cn-scale i { flex: 1; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #8a8a90, #FA4616); }
+.fdbs-cn-heat { width: 100%; border-collapse: separate; border-spacing: 2px; font-size: 12px; }
+.fdbs-cn-heat th { font-weight: 400; text-align: left; white-space: nowrap; color: var(--muted); }
+.fdbs-cn-heat thead th:not(:first-child) { text-align: center; font-family: var(--mono); }
+.fdbs-cn-heat thead th.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.fdbs-cn-heat tbody th { color: var(--text); }
+.fdbs-cn-heat td { width: 34px; height: 22px; text-align: center; font-family: var(--mono); border-radius: 4px; background: color-mix(in srgb, var(--control) calc(var(--f, 0%) * 0.45), var(--panel-alt)); }
+
+@media (max-width: 760px) {
+  .fdbs-viewport.conn-open :is(.fdbs-hud-dock, .fdbs-hud-stats) { left: 16px; }
+  .fdbs-connectome { top: 216px; } /* the title bar wraps here */
+}
+
+/* Keep the title bar on one row, since the panels below start at a fixed height */
+@media (max-width: 1360px) {
+  .fdbs-toolbar { gap: 6px; }
+  .fdbs-toolbar > .fdbs-btn, .fdbs-export-wrap > .fdbs-btn { padding-left: 9px; padding-right: 9px; }
+}

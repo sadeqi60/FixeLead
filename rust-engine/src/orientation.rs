@@ -1377,6 +1377,8 @@ fn estimate_gantry_forward_bayesian(
     let mut single_center_s = marker_dist_mm;
     let mut dual_center_s = if has_distinct_contacts {
         s_c3_top + 5.65 // Physical SenSight midpoint (~13.4-13.7 mm from CT tip)
+    } else if lead_type_id == 2 {
+        marker_dist_mm // already the midpoint of the two SenSight markers
     } else {
         marker_dist_mm + 2.6
     };
@@ -1850,6 +1852,8 @@ fn estimate_gantry_forward_bayesian(
         log_lik_360: [f64; 360],
         snr_gamma: f64,
         sym_pred_brick: Vec<f64>,
+        /// Angle between the rotations the two SenSight markers give when each is fitted freely.
+        marker_disagreement_deg: f64,
     }
 
     let evaluate_3d_marker_arch = |is_dual: bool, s_mid: f64| -> ForwardFit3D {
@@ -1938,6 +1942,7 @@ fn estimate_gantry_forward_bayesian(
                 log_lik_360: [0.0; 360],
                 snr_gamma: 0.0,
                 sym_pred_brick: vec![0.0; b_tot],
+                marker_disagreement_deg: if is_dual { 180.0 } else { 0.0 },
             };
         }
 
@@ -2047,6 +2052,31 @@ fn estimate_gantry_forward_bayesian(
             rss_null += r0 * r0;
         }
 
+        // The two markers are two readings of the same rotation, so their disagreement measures the error directly.
+        // Both dipoles are fitted together, next to the symmetric model: on a tilted lead the blur across slices shifts
+        // the two markers in opposite directions, which reading them slice by slice mistakes for a disagreement.
+        let marker_disagreement_deg = if is_dual {
+            let mut ata = [[0.0f64; 4]; 4];
+            let mut aty = [0.0f64; 4];
+            for (k, &bi) in roi_idx.iter().enumerate() {
+                if is_clipped_12bit && obs_brick[bi] >= clip_hu - 40.0 {
+                    continue; // saturated: says nothing about direction
+                }
+                let row = [pc1_perp[k], ps1_perp[k], dc1_perp[k], ds1_perp[k]];
+                for r in 0..4 {
+                    aty[r] += row[r] * y_resid0[k];
+                    for c in 0..4 {
+                        ata[r][c] += row[r] * row[c];
+                    }
+                }
+            }
+            let b = solve_normal_eq::<4>(&ata, &aty, 1e-6);
+            let (prox, dist) = (b[1].atan2(b[0]).to_degrees(), b[3].atan2(b[2]).to_degrees());
+            wrap_deg_180(prox - (dist - 120.0)).abs()
+        } else {
+            0.0
+        };
+
         // Evaluate 360 angles (1 deg grid) against 3D Gantry Forward-CT synthesis
         let mut rss_phi = [rss_null; 360];
         for deg in 0..360 {
@@ -2139,6 +2169,7 @@ fn estimate_gantry_forward_bayesian(
             log_lik_360,
             snr_gamma: f_stat.sqrt(),
             sym_pred_brick,
+            marker_disagreement_deg,
         }
     };
 
@@ -2149,7 +2180,13 @@ fn estimate_gantry_forward_bayesian(
             return evaluate_3d_marker_arch(is_dual, s_nom);
         }
         let mut best: Option<ForwardFit3D> = None;
-        for &ds in &[-0.45, 0.0, 0.45] {
+        // Without distinct contacts the marker position comes from the tip alone, so look a little further
+        let shifts: &[f64] = if is_dual && !has_distinct_contacts {
+            &[-0.9, -0.45, 0.0, 0.45, 0.9]
+        } else {
+            &[-0.45, 0.0, 0.45]
+        };
+        for &ds in shifts {
             let cand = evaluate_3d_marker_arch(is_dual, s_nom + ds);
             let score = cand.r2_best + 0.0015 * cand.snr_gamma.min(12.0);
             if best.as_ref().map_or(true, |b| {
@@ -2372,7 +2409,7 @@ fn estimate_gantry_forward_bayesian(
     let mut far_streak_agg = [0.0f64; 72];
     let mut radar_prof = [0.0f64; 72];
 
-    let mut marker_disagreement_deg = 0.0f64;
+    let marker_disagreement_deg = chosen_3d.marker_disagreement_deg;
     if is_dual_marker {
         // Proximal 1a (0 deg) + Distal 1b (+120 deg -> unrotate by -120 deg!)
         let rot_m120 = (-120.0f64).to_radians();
@@ -2420,10 +2457,6 @@ fn estimate_gantry_forward_bayesian(
             dfu += fu / 3.0;
             dfv += fv / 3.0;
         }
-        // The two markers are two readings of the same rotation, so their disagreement measures the error directly.
-        let prox_deg = pv.atan2(pu).to_degrees();
-        let dist_deg = dv.atan2(du).to_degrees() - 120.0;
-        marker_disagreement_deg = wrap_deg_180(prox_deg - dist_deg).abs();
         // Coherently add Proximal (1a) + unrotated Distal (1b * exp(-i*120 deg))
         z_near_u = 0.58 * pu + 0.42 * (du * cm - dv * sm);
         z_near_v = 0.58 * pv + 0.42 * (du * sm + dv * cm);
@@ -2683,7 +2716,10 @@ fn estimate_gantry_forward_bayesian(
         + (1.75 + 0.45 * sat_extra) * (s_z / 0.80) * tilt_term
         + 1.6 * ((s_xy / 0.50) - 1.0).max(0.0)
         + nyquist_alias_deg;
-    let sigma_sys_deg = sigma_sys_deg.hypot(0.5 * marker_disagreement_deg);
+    // In simulated scans with known rotation the error is about a quarter of the disagreement. Above 30 degrees such
+    // scans are rare: there the marker model itself fits poorly, so the disagreement counts more, up to half of it.
+    let doubt = 0.25 + 0.25 * ((marker_disagreement_deg - 30.0) / 30.0).clamp(0.0, 1.0);
+    let sigma_sys_deg = sigma_sys_deg.hypot(doubt * marker_disagreement_deg);
 
     let mut post_cal = [0.0f64; 360];
     let inv2sys2 = 1.0 / (2.0 * sigma_sys_deg * sigma_sys_deg);

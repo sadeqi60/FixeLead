@@ -26,7 +26,7 @@ export const ORIENT_METHOD_IDS = {
 export async function initRustWasm() {
   if (engine) return engine;
   loading ||= (async () => {
-    const resp = await fetch(new URL("./fixelead_engine.wasm?v=22", import.meta.url));
+    const resp = await fetch(new URL("./fixelead_engine.wasm?v=23", import.meta.url));
     if (!resp.ok) throw new Error(`Failed to fetch Rust WASM engine (${resp.status})`);
     const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), {});
     engine = instance.exports;

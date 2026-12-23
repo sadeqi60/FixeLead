@@ -282,6 +282,7 @@ for (const scenario of [
   { label: "A. 16-bit Extended-HU Thin-Slice (0.49×0.49×1.0mm) — Single C-Marker (Cartesia)", isExtendedHu: true, isDualSenSight: false, spacing: [0.488, 0.488, 1.0], noiseStdHu: 55 },
   { label: "B. 16-bit Extended-HU Thin-Slice (0.49×0.49×1.0mm) — Dual 120° Marker (SenSight, Auto-Detect)", isExtendedHu: true, isDualSenSight: true, spacing: [0.488, 0.488, 1.0], noiseStdHu: 55, forceCartesiaModel: true },
   { label: "C. 12-bit Clipped-HU (3,071 HU max, 0.50×0.50×1.0mm) — Single C-Marker + Oblique Tilt Streak", isExtendedHu: false, isDualSenSight: false, spacing: [0.5, 0.5, 1.0], noiseStdHu: 32 },
+  { label: "C2. 12-bit Clipped-HU (0.50×0.50×1.0mm) — Dual 120° Marker (SenSight)", isExtendedHu: false, isDualSenSight: true, spacing: [0.5, 0.5, 1.0], noiseStdHu: 32 },
 ]) {
   console.log(`\n--- ${scenario.label} ---`);
   console.log("theta_CT |   COM err | DiODe2 err | DiODe3 err | TmplNCC err (conf) | GantryFwd err (conf, +-sig, flip180)");

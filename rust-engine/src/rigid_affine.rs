@@ -277,8 +277,9 @@ pub fn coregister_rigid_6dof(
     global_translation_search(&mut params, &cx, &g_very);
     let rigid = [0usize, 1, 2, 3, 4, 5];
     refine(&mut params, &cx, &g_coarse, &rigid, [6.0, 4.0, 0.0, 0.0], [0.4, 0.3, 1.0, 1.0], 600);
-    refine(&mut params, &cx, &g_mid, &rigid, [1.0, 0.8, 0.0, 0.0], [0.08, 0.06, 1.0, 1.0], 600);
-    refine(&mut params, &cx, &g_fine, &rigid, [0.3, 0.25, 0.0, 0.0], [0.01, 0.008, 1.0, 1.0], 600);
+    refine(&mut params, &cx, &g_mid.thin(3), &rigid, [1.0, 0.8, 0.0, 0.0], [0.08, 0.06, 1.0, 1.0], 600);
+    refine(&mut params, &cx, &g_fine.thin(4), &rigid, [0.3, 0.25, 0.0, 0.0], [0.015, 0.012, 1.0, 1.0], 600);
+    refine(&mut params, &cx, &g_fine, &rigid, [0.03, 0.025, 0.0, 0.0], [0.01, 0.008, 1.0, 1.0], 40);
 
     // Optional subcortical / infratentorial brain-shift refinement (translation only, dense deep-brain sampling
     // combined with the whole-head set so the skull still anchors the solution).
@@ -293,7 +294,7 @@ pub fn coregister_rigid_6dof(
         };
         let mut g_sub = sample_fixed_jittered(mri_vol, 2.0, sub_roi, n_bins, 15, 0.1);
         g_sub.extend_from(&g_fine);
-        refine(&mut params, &cx, &g_sub, &[0, 1, 2], [0.15, 0.0, 0.0, 0.0], [0.01, 1.0, 1.0, 1.0], 300);
+        refine(&mut params, &cx, &g_sub.thin(3), &[0, 1, 2], [0.15, 0.0, 0.0, 0.0], [0.01, 1.0, 1.0, 1.0], 300);
     }
 
     if cx.eval(&g_fine, &init) > cx.eval(&g_fine, &params) {
@@ -309,21 +310,21 @@ pub fn coregister_rigid_6dof(
     }
 }
 
+/// Margin of template background (mm) kept around the brain during normalization. See `ShellMask`.
+pub const TEMPLATE_SHELL_MM: f64 = 4.0;
+
+/// Sampling box covering the whole MNI152 brain plus its background shell.
+pub const MNI_BRAIN_ROI: Roi3D = Roi3D {
+    xmin: -80.0, xmax: 80.0, ymin: -114.0, ymax: 82.0, zmin: -66.0, zmax: 90.0,
+};
+
 /// Multi-resolution 12-DOF Affine Normalization (Native Pre-op MRI -> MNI152) with deep-brain emphasis.
 pub fn normalize_affine_12dof(mri_vol: &Volume, mni_ref: &Volume) -> RigidAffineResult {
     let n_bins = 32usize;
     let c_mni = mni_ref.estimate_centroid();
-    let c_mri_full = mri_vol.estimate_centroid();
-    let c_mri_head = mri_vol.estimate_head_centroid();
+    let c_full = mri_vol.estimate_centroid();
+    let c_head = mri_vol.estimate_head_centroid();
 
-    let whole_roi = Roi3D {
-        xmin: -72.0,
-        xmax: 72.0,
-        ymin: -106.0,
-        ymax: 74.0,
-        zmin: -62.0,
-        zmax: 80.0,
-    };
     // Deep-brain DBS target region (basal ganglia, thalamus, brainstem, dentate) for extra sampling weight
     let deep_roi = Roi3D {
         xmin: -34.0,
@@ -335,49 +336,72 @@ pub fn normalize_affine_12dof(mri_vol: &Volume, mni_ref: &Volume) -> RigidAffine
     };
 
     let init = AffineParams {
-        tx: c_mri_full[0] - c_mni[0],
-        ty: c_mri_full[1] - c_mni[1],
-        tz: c_mri_full[2] - c_mni[2],
+        tx: c_full[0] - c_mni[0],
+        ty: c_full[1] - c_mni[1],
+        tz: c_full[2] - c_mni[2],
         cx: c_mni[0],
         cy: c_mni[1],
         cz: c_mni[2],
         ..Default::default()
     };
 
-    let g_very = sample_fixed_jittered(mni_ref, 10.0, whole_roi, n_bins, 21, 0.5);
-    let g_coarse = sample_fixed_jittered(mni_ref, 6.0, whole_roi, n_bins, 22, 0.4);
-    let g_mid = sample_fixed_jittered(mni_ref, 4.0, whole_roi, n_bins, 23, 0.3);
-    let mut g_fine = sample_fixed_jittered(mni_ref, 2.5, whole_roi, n_bins, 24, 0.2);
-    let g_deep = sample_fixed_jittered(mni_ref, 2.0, deep_roi, n_bins, 25, 0.2);
+    let g_very = sample_fixed_jittered(mni_ref, 9.0, MNI_BRAIN_ROI, n_bins, 21, 0.25);
+    let g_coarse = sample_fixed_jittered(mni_ref, 6.0, MNI_BRAIN_ROI, n_bins, 22, 0.25);
+    let g_mid = sample_fixed_jittered(mni_ref, 4.0, MNI_BRAIN_ROI, n_bins, 23, 0.25);
+    let mut g_fine = sample_fixed_jittered(mni_ref, 2.5, MNI_BRAIN_ROI, n_bins, 24, 0.25);
+    let g_deep = sample_fixed_jittered(mni_ref, 2.0, deep_roi, n_bins, 25, 0.25);
     g_fine.extend_from(&g_deep);
     let cx = CostCtx { moving: mri_vol, n_bins, mask_max: f32::INFINITY, is_ct: false };
     let nmi_before = cx.eval(&g_coarse, &init);
 
-    // Evaluate both full-volume centroid and 175 mm neck-cropped head centroid, keep the better coarse solution.
-    let mut starts = vec![[c_mri_full[0] - c_mni[0], c_mri_full[1] - c_mni[1], c_mri_full[2] - c_mni[2]]];
-    if (c_mri_full[2] - c_mri_head[2]).abs() > 4.0 {
-        starts.push([c_mri_head[0] - c_mni[0], c_mri_head[1] - c_mni[1], c_mri_head[2] - c_mni[2]]);
+    // Head pitch differs a lot between scanners, and from a zero-pitch start the cost can settle in a wrong
+    // optimum, so try several pitches (and both centroids when a long neck separates them).
+    let mut centers = vec![c_head];
+    if (c_full[2] - c_head[2]).abs() > 4.0 {
+        centers.push(c_full);
     }
-
     let rigid = [0usize, 1, 2, 3, 4, 5];
     let nine = [0usize, 1, 2, 3, 4, 5, 6, 7, 8];
     let full12 = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-    let mut best_candidate = init;
-    let mut best_score = f64::NEG_INFINITY;
-    for st in &starts {
-        let mut cand = AffineParams { tx: st[0], ty: st[1], tz: st[2], ..init };
-        global_translation_search(&mut cand, &cx, &g_very);
-        refine(&mut cand, &cx, &g_coarse, &rigid, [6.0, 4.0, 0.0, 0.0], [0.5, 0.4, 1.0, 1.0], 700);
-        let sc = refine(&mut cand, &cx, &g_coarse, &nine, [1.5, 1.5, 0.04, 0.0], [0.25, 0.2, 0.004, 1.0], 900);
-        if sc > best_score {
-            best_score = sc;
-            best_candidate = cand;
+    let mut cands: Vec<(f64, AffineParams)> = Vec::new();
+    for c in &centers {
+        for pitch in [-15.0, 0.0, 15.0, 30.0] {
+            let mut p = AffineParams {
+                tx: c[0] - c_mni[0], ty: c[1] - c_mni[1], tz: c[2] - c_mni[2],
+                rx: pitch, sx: 0.95, sy: 0.95, sz: 0.95,
+                ..init
+            };
+            global_translation_search(&mut p, &cx, &g_very);
+            let sc = refine(&mut p, &cx, &g_very, &rigid, [6.0, 4.0, 0.0, 0.0], [1.0, 0.8, 1.0, 1.0], 500);
+            cands.push((sc, p));
         }
     }
-    let mut params = best_candidate;
+    cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Refine the best three starts that fell into different basins.
+    let mut picked: Vec<AffineParams> = Vec::new();
+    for (_, p) in &cands {
+        let same = |q: &AffineParams| {
+            (q.rx - p.rx).abs() < 3.0 && (q.tx - p.tx).abs() < 3.0 && (q.ty - p.ty).abs() < 3.0 && (q.tz - p.tz).abs() < 3.0
+        };
+        if picked.len() < 3 && !picked.iter().any(same) {
+            picked.push(*p);
+        }
+    }
+    let mut params = init;
+    let mut best_score = f64::NEG_INFINITY;
+    for cand in &mut picked {
+        refine(cand, &cx, &g_coarse, &rigid, [3.0, 2.0, 0.0, 0.0], [0.5, 0.4, 1.0, 1.0], 500);
+        let sc = refine(cand, &cx, &g_coarse, &nine, [1.5, 1.5, 0.04, 0.0], [0.25, 0.2, 0.004, 1.0], 700);
+        if sc > best_score {
+            best_score = sc;
+            params = *cand;
+        }
+    }
 
     refine(&mut params, &cx, &g_mid, &full12, [1.0, 0.8, 0.015, 0.015], [0.06, 0.05, 0.0006, 0.0006], 1600);
-    refine(&mut params, &cx, &g_fine, &full12, [0.25, 0.2, 0.004, 0.004], [0.008, 0.006, 0.00008, 0.00008], 1600);
+    // Most of the descent needs only a thinned set; the full set then settles the last few hundredths of a mm.
+    refine(&mut params, &cx, &g_fine.thin(5), &full12, [0.25, 0.2, 0.004, 0.004], [0.015, 0.012, 0.00015, 0.00015], 900);
+    refine(&mut params, &cx, &g_fine, &full12, [0.03, 0.025, 0.0003, 0.0003], [0.01, 0.008, 0.0001, 0.0001], 90);
 
     if cx.eval(&g_fine, &init) > cx.eval(&g_fine, &params) {
         params = init;

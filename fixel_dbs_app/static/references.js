@@ -11,7 +11,7 @@ const SECTIONS = [
     id: "fixelead", title: "Developed in Fixelead",
     intro: "Methods written for this app. The papers listed under each one are the published work it builds on.",
     entries: [
-      e("gantry", "3D gantry forward-CT orientation with a Bayesian posterior", "mardia1999 huber1964 frisch1933 lovell1963 sitz2017 hellerbach2018 dembek2021",
+      e("gantry", "3D gantry forward-CT orientation with a Bayesian posterior", "mardia1999 huber1964 frisch1933 lovell1963 sitz2017 hellerbach2018 dembek2021 hunsche2024",
         "Models how the marker and segments appear along the scanner axis, then reports an angle with its uncertainty. The directional statistics and robust regression are standard; the forward model and the way the evidence is combined were written here."),
       e("template_ncc", "3D template matching of the orientation marker", "hellerbach2018 dembek2021",
         "Compares the CT around the marker with a rotating marker and streak template."),
@@ -50,7 +50,7 @@ const SECTIONS = [
         "Six parameters, Parzen-window histogram, direct pattern search."),
       e("affine12", "12-parameter affine", "studholme1999 mattes2003 collins1995", "Three stages, focused on the subcortex in the last one."),
       e("ants_syn", "ANTs SyN", "avants2008 avants2011", "Symmetric diffeomorphic registration with local cross-correlation, reimplemented in Rust."),
-      e("fireants", "FireANTs", "jena2026 kingma2014", "Riemannian Adam on diffeomorphisms, reimplemented in WebGPU and Rust."),
+      e("fireants", "FireANTs", "jena2026 kingma2014", "Riemannian Adam on diffeomorphisms, reimplemented in Rust."),
       e("elastix", "Elastix", "klein2010 klein2009 rueckert1999 robbins1951", "Cubic B-spline deformation with adaptive stochastic gradient descent, reimplemented in Rust."),
       e("synthmorph_builtin", "SynthMorph", "hoffmann2022 hoffmann2024 arsigny2006", "Runs a trained network from an ONNX file labelled v3. The velocity field is averaged over both directions, then integrated."),
       e("synthmorph_custom", "Your own ONNX model", "hoffmann2022 hoffmann2024", "Cite the source of the model you load as well."),

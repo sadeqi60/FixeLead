@@ -24,7 +24,7 @@ import { createQCInspector } from "./qc_inspector.js";
 import { atlasEntry, atlasRefs, citeLinks, createReferencesView, sourcesCard } from "./references.js";
 import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overlap_panel.js";
 import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=3";
-import { sampleBox } from "./vta_engine.js";
+import { initVta, overlapHits, placeShape, shapeContains, storePoints } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
 
 const LEAD_MODELS = {
@@ -1415,6 +1415,12 @@ function render({ model, el }) {
     ctArtifactGroup.add(cloud);
   }
 
+  /** Registration readout. Real scans have no known answer, so only the offset left between the images is shown. */
+  function registrationErr(tre) {
+    if (tre?.meanMm == null) return "";
+    return ` · <span style="color:${tre.meanMm < 0.5 ? "var(--ok)" : "var(--warn)"}">${tre.exactGroundTruth ? "err" : "residual shift"} ${tre.meanMm.toFixed(2)} mm</span>`;
+  }
+
   function refreshPatientWarpedVolumes(refitLeads = false) {
     if (patient.mriVol && mriMeta.shape) {
       patient.warpedMriU8 = resampleToSubcortexGrid(patient.mriVol, patient.mniToNativeMriMat, mriMeta, patient.warpNudge, false, patient.warpField);
@@ -1823,7 +1829,6 @@ function render({ model, el }) {
       if (!lead.enabled || !res || !res.mesh.positions.length) continue;
       const { quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
       const m = new THREE.Matrix4().makeRotationFromQuaternion(quat).elements;
-      const [tx, ty, tz] = lead.tip;
       const L = res.mesh.positions, W = new Float32Array(L.length);
       const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity], center = [0, 0, 0];
       for (let i = 0; i < L.length; i += 3) {
@@ -1836,15 +1841,8 @@ function render({ model, el }) {
           center[a] += (3 * v) / L.length;
         }
       }
-      const { box, scalar } = res;
-      out.push({
-        lead, result: res, worldPositions: W, min, max, center,
-        contains: (px, py, pz) => {
-          if (px < min[0] || py < min[1] || pz < min[2] || px > max[0] || py > max[1] || pz > max[2]) return false;
-          const x = px - tx, y = py - ty, z = pz - tz;
-          return sampleBox(box, scalar, m[0] * x + m[1] * y + m[2] * z, m[4] * x + m[5] * y + m[6] * z, m[8] * x + m[9] * y + m[10] * z) > 0;
-        },
-      });
+      const slot = placeShape(res.box, res.scalar, [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]], lead.tip, min, max);
+      out.push({ lead, result: res, worldPositions: W, min, max, center, slot, contains: (x, y, z) => shapeContains(slot, x, y, z) });
     }
     return out;
   }
@@ -1908,6 +1906,7 @@ function render({ model, el }) {
         const used = { method: vtaModel.method, ...engineStim(lead, vtaModel) };
         const leadModel = lead.model;
         try {
+          await initVta(); // the overlap tests on this side use the engine too
           vtaWorker ||= makeVtaWorker();
           const result = await vtaWorker.run({ type: "estimate", spec: vtaSpec(lead), stim: used, method: used.method });
           if (leads.find((l) => l.id === id)?.model === leadModel) vtaResults.set(id, { ...result, key, model: leadModel, used });
@@ -1972,25 +1971,19 @@ function render({ model, el }) {
 
   const boxesMeet = (bb, v) => [0, 1, 2].every((a) => bb[0][a] <= v.max[a] && bb[1][a] >= v.min[a]);
 
-  /** Sample points of a structure inside any of the given VTAs. */
+  const slotsOf = (near) => near.map((v) => v.slot);
+
+  /** Number of sample points of a structure inside any of the given VTAs. */
   function pointsInside(entry, near) {
-    const pts = entry.pts, nPts = entry.meta.nPts;
-    let inside = 0;
-    for (let i = 0; i < nPts; i++) {
-      for (const v of near) if (v.contains(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2])) { inside++; break; }
-    }
-    return inside;
+    entry.points ??= storePoints(entry.pts.subarray(0, entry.meta.nPts * 3));
+    return overlapHits(entry.points, 1, slotsOf(near)).length;
   }
 
-  /** Whether streamline `l` of a tract has a point inside any of the given VTAs. */
-  function lineHit(te, l, near) {
-    const nPts = te.meta.nPts, raw = te.raw, baseOff = l * nPts * 3;
-    for (let p = 0; p < nPts; p++) {
-      for (const v of near) {
-        if (v.contains(raw[baseOff + p * 3], raw[baseOff + p * 3 + 1], raw[baseOff + p * 3 + 2])) return true;
-      }
-    }
-    return false;
+  /** Streamlines of a tract with a point inside any of the given VTAs. */
+  function linesHit(te, near) {
+    if (!near.length) return [];
+    te.points ??= storePoints(te.raw.subarray(0, te.meta.nLines * te.meta.nPts * 3));
+    return overlapHits(te.points, te.meta.nPts, slotsOf(near));
   }
 
   /** In the overlap view draw only the streamlines that are hit, unless the whole tract is wanted. */
@@ -2072,8 +2065,7 @@ function render({ model, el }) {
         const shapes = vtaShapes((l) => (l === lead ? res : null)), hits = new Map();
         for (const c of connectomeConns) for (const { te, id: tract } of c.tracts) {
           const near = shapes.filter((v) => boxesMeet(te.meta.bbox, v));
-          let n = 0;
-          if (near.length) for (let l = 0; l < te.meta.nLines; l++) if (lineHit(te, l, near)) n++;
+          const n = linesHit(te, near).length;
           if (n) hits.set(tract, n);
         }
         job.rows.push({ id, hits });
@@ -2176,8 +2168,7 @@ function render({ model, el }) {
           }
           for (const te of tractEntries) {
             const near = shapes.filter((v) => boxesMeet(te.meta.bbox, v));
-            if (!near.length) continue;
-            for (let l = 0; l < te.meta.nLines; l++) if (lineHit(te, l, near)) { hits.push({ m: te.meta, roi: false }); break; }
+            if (linesHit(te, near).length) hits.push({ m: te.meta, roi: false });
           }
           row = { id, volume: shapes.reduce((a, v) => a + v.result.volume, 0), hits };
         } catch (err) {
@@ -2240,13 +2231,13 @@ function render({ model, el }) {
       const nPts = t.nPts;
       const colArr = te.colAttr.array;
       const bc = te.baseColor;
-      const actLines = [];
+      const actLines = Array.from(linesHit(te, near));
 
       if (bboxHit) {
-        let w = 0;
+        let w = 0, next = 0;
         for (let l = 0; l < nLines; l++) {
-          const hit = lineHit(te, l, near);
-          if (hit) actLines.push(l);
+          const hit = actLines[next] === l;
+          if (hit) next++;
           const r = hit ? Math.min(1, bc.r * 1.15 + 0.22) : bc.r * 0.25;
           const g = hit ? Math.min(1, bc.g * 1.15 + 0.22) : bc.g * 0.25;
           const b = hit ? Math.min(1, bc.b * 1.15 + 0.22) : bc.b * 0.25;
@@ -2384,13 +2375,12 @@ function render({ model, el }) {
     }
 
     if (activeTab === "patient") {
-      const hasWebGPU = typeof navigator !== "undefined" && !!navigator.gpu;
       const upCard = document.createElement("div");
       upCard.className = "fdbs-card";
       upCard.innerHTML = `
         <div class="fdbs-card-title">
           <span>Patient scans</span>
-          <span class="fdbs-status-pill">${hasWebGPU ? "WebGPU" : "WASM/JS"}</span>
+          <span class="fdbs-status-pill">Rust</span>
         </div>
         <div class="fdbs-note">Everything runs in this browser. Patient files never leave your computer.</div>
         <div class="fdbs-row" style="gap:8px;">
@@ -2448,7 +2438,7 @@ function render({ model, el }) {
                 ? `Built-in SynthMorph v3 FP16 cached in RAM (50.7 MB) — nonlinear diffeomorphic warp.`
                 : `Built-in Harvard Martinos SynthMorph v3 FP16 (50.7 MB) lazy-loads once on Run &amp; caches locally.`)
             : patient.normEngine === "fireants"
-              ? `FireANTs — Riemannian Adam optimization on Diff(Ω) in WebGPU / WASM.`
+              ? `FireANTs — Riemannian Adam optimization on Diff(Ω) in Rust.`
               : patient.normEngine === "ants_syn"
                 ? `ANTs SyN — multi-resolution symmetric diffeomorphic LNCC registration.`
                 : patient.normEngine === "elastix"
@@ -2460,8 +2450,8 @@ function render({ model, el }) {
                       : patient.normEngine === "acapulco"
                         ? `ACAPULCO — lobule-constrained diffeomorphic optimization.`
                         : patient.normEngine === "affine12"
-                          ? `Fast 3-stage 12-DOF subcortical NMI affine (~0.1 s, zero extra download).`
-                          : `Upload any custom SynthMorph FP16 <code>.onnx</code> above to run in WebGPU/WASM.`}
+                          ? `Fast 3-stage 12-DOF subcortical NMI affine (a few seconds, zero extra download).`
+                          : `Upload any custom SynthMorph FP16 <code>.onnx</code> above to run it here.`}
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
         ${isCT
@@ -2494,9 +2484,9 @@ function render({ model, el }) {
             <table>
               <thead><tr>
                 <th>Engine</th>
-                <th>Err</th>
+                <th title="Error for the demo case. For real scans, the offset left between the images, not the true error.">Shift</th>
                 <th>NMI</th>
-                <th>ms</th>
+                <th title="The linear step all engines share is computed once and counted for the engine that ran it.">ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareCoregResults.map((row, idx) => `
@@ -2519,9 +2509,9 @@ function render({ model, el }) {
             <table>
               <thead><tr>
                 <th>Engine</th>
-                <th>Err</th>
+                <th title="Error for the demo case. For real scans, the offset left between the images, not the true error.">Shift</th>
                 <th>NMI</th>
-                <th>ms</th>
+                <th title="The linear step all engines share is computed once and counted for the engine that ran it.">ms</th>
               </tr></thead>
               <tbody>
                 ${patient.compareResults.map((row, idx) => `
@@ -2603,7 +2593,7 @@ function render({ model, el }) {
           patient.onnxModelBuffer = await f.arrayBuffer();
           patient.onnxModelName = f.name;
           patient.normEngine = "synthmorph_custom";
-          setLog(`Loaded custom ONNX model <b>${f.name}</b> (${(f.size / 1e6).toFixed(1)} MB) for WebGPU SynthMorph.`);
+          setLog(`Loaded custom ONNX model <b>${f.name}</b> (${(f.size / 1e6).toFixed(1)} MB) for SynthMorph.`);
           renderSidebar();
         });
       }
@@ -2641,7 +2631,7 @@ function render({ model, el }) {
         options: [
           { value: "rigid_6dof", label: "6-DOF Rigid NMI (Recommended)" },
           { value: "ants_syn", label: "ANTs SyN (Rigid + Diffeomorphic)" },
-          { value: "fireants", label: "FireANTs (Rigid + WebGPU Adam)" },
+          { value: "fireants", label: "FireANTs (Rigid + Riemannian Adam)" },
           { value: "elastix", label: "Elastix (Rigid + B-Spline ASGD)" },
         ],
         value: ["rigid_6dof", "ants_syn", "fireants", "elastix"].includes(patient.coregEngine) ? patient.coregEngine : "rigid_6dof",
@@ -2655,8 +2645,8 @@ function render({ model, el }) {
 
       const normEngSel = createGlassySelect({
         options: [
-          { value: "synthmorph_builtin", label: "Built-in SynthMorph FP16 (WebGPU)" },
-          { value: "fireants", label: "FireANTs (WebGPU Adam)" },
+          { value: "synthmorph_builtin", label: "Built-in SynthMorph FP16 (1 to 2 min)" },
+          { value: "fireants", label: "FireANTs (Riemannian Adam)" },
           { value: "ants_syn", label: "ANTs SyN (Diffeomorphic)" },
           { value: "elastix", label: "Elastix (B-Spline ASGD)" },
           { value: "unigradicon", label: "uniGradICON (Inverse-Consistent)" },
@@ -2691,21 +2681,16 @@ function render({ model, el }) {
         patient.busy = true; renderSidebar();
         const lines = [];
         try {
-          if (patient.ctVol) {
-            const cr = await coregisterCTtoMRI(
-              patient.ctVol,
-              patient.mriVol,
-              patient.brainShiftPass,
-              (m) => setLog(m),
-              patient.postopModality,
-              { method: patient.coregEngine }
-            );
-            patient.coregRes = cr;
-            patient.mriToCtMat = cr.mriToCtMat;
-            patient.coregWarpField = cr.coregWarpField || null;
-            const cErr = cr.tre?.meanMm != null ? ` · <span style="color:${cr.tre.meanMm < 0.5 ? "var(--ok)" : "var(--warn)"}">err ${cr.tre.meanMm.toFixed(2)} mm</span>` : "";
-            lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b> (${cr.engine || "6-DOF Rigid NMI"}): NMI ${cr.nmiBefore}→${cr.nmiAfter}${cErr} (${cr.elapsedMs} ms)`);
-          }
+          // Alignment and brain mapping run in background workers, so they can go at the same time
+          const coregJob = patient.ctVol && coregisterCTtoMRI(
+            patient.ctVol,
+            patient.mriVol,
+            patient.brainShiftPass,
+            (m) => setLog(m),
+            patient.postopModality,
+            { method: patient.coregEngine }
+          );
+          if (coregJob) coregJob.catch(() => {}); // reported where it is awaited below
           let onnxBuf = null;
           if (patient.normEngine === "synthmorph_builtin") {
             if (!patient.builtinOnnxBuffer) {
@@ -2739,17 +2724,23 @@ function render({ model, el }) {
             onnxBuf = patient.onnxModelBuffer;
           }
 
-          const nr = await normalizeMRItoMNI(
+          const normJob = normalizeMRItoMNI(
             patient.mriVol,
             mniRefVol,
             { method: patient.normEngine, onnxModelBuffer: onnxBuf },
             (m) => setLog(m)
           );
+          const [cr, nr] = await Promise.all([coregJob, normJob]);
+          if (cr) {
+            patient.coregRes = cr;
+            patient.mriToCtMat = cr.mriToCtMat;
+            patient.coregWarpField = cr.coregWarpField || null;
+            lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b> (${cr.engine || "6-DOF Rigid NMI"}): NMI ${cr.nmiBefore}→${cr.nmiAfter}${registrationErr(cr.tre)} (${cr.elapsedMs} ms)`);
+          }
           patient.normRes = nr;
           patient.mniToNativeMriMat = nr.mniToNativeMriMat;
           patient.warpField = nr.warpField || null;
-          const nErr = nr.tre?.meanMm != null ? ` · <span style="color:${nr.tre.meanMm < 0.5 ? "var(--ok)" : "var(--warn)"}">err ${nr.tre.meanMm.toFixed(2)} mm</span>` : "";
-          lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter}${nErr} (${nr.elapsedMs} ms)`);
+          lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter}${registrationErr(nr.tre)} (${nr.elapsedMs} ms)`);
 
           patient.sliceSource = patient.ctVol ? "blend" : "patient_mri";
           showSlices2D = true;
@@ -2820,23 +2811,25 @@ function render({ model, el }) {
         renderSidebar();
         try {
           const summaryParts = [];
-          if (patient.ctVol) {
-            const cCmp = await benchmarkCoregistrationEngines(
+          const [cCmp, nCmp] = await Promise.all([
+            patient.ctVol && benchmarkCoregistrationEngines(
               patient.ctVol,
               patient.mriVol,
               patient.brainShiftPass,
               patient.postopModality,
               (m) => setLog(m)
-            );
+            ),
+            benchmarkNormalizationEngines(
+              patient.mriVol,
+              mniRefVol,
+              { synthMorphBuffer: patient.builtinOnnxBuffer || null },
+              (m) => setLog(m)
+            ),
+          ]);
+          if (cCmp) {
             patient.compareCoregResults = cCmp;
             if (cCmp[0]) summaryParts.push(`Best Co-Reg: <b>${cCmp[0].label}</b> (NMI ${cCmp[0].nmiAfter.toFixed(3)}, ${cCmp[0].elapsedMs} ms)`);
           }
-          const nCmp = await benchmarkNormalizationEngines(
-            patient.mriVol,
-            mniRefVol,
-            { synthMorphBuffer: patient.builtinOnnxBuffer || null },
-            (m) => setLog(m)
-          );
           patient.compareResults = nCmp;
           if (nCmp[0]) summaryParts.push(`Best Norm: <b>${nCmp[0].label}</b> (Sub NMI ${nCmp[0].cbNmi.toFixed(3)}, Sub NCC ${nCmp[0].cbNcc.toFixed(3)}, ${nCmp[0].elapsedMs} ms)`);
           patient.statusLog = summaryParts.join("<br/>") || "Comparison complete.";
@@ -3295,6 +3288,9 @@ function render({ model, el }) {
             ${ctRes?.isExtendedHu ? `<span class="fdbs-pill-badge ok">16-bit Ext-HU</span>` : ""}
             ${ctRes?.isDualMarker ? `<span class="fdbs-pill-badge ok">Dual-Marker 120°</span>` : ""}
           </div>
+          ${ctRes?.isDualMarker && ctRes.markerDisagreementDeg > 30 ? `<div class="fdbs-orient-warn" style="margin-top:4px;">The two markers give angles ${Math.round(ctRes.markerDisagreementDeg)}° apart, so treat this rotation as uncertain.${ctRes.polarAngleDeg > 45 ? " Marker reading is less reliable when the lead is tilted more than 45° from the scanner axis." : ""}</div>` : ""}
+          ${ctRes?.isDualMarker && !mSpec.dualMarker ? `<div class="fdbs-orient-warn" style="margin-top:4px;">The CT shows two stacked markers, as on a Medtronic SenSight lead. Check the lead model in the <b>Leads</b> tab.</div>` : ""}
+          ${ctRes?.layoutProb < 0.8 ? `<div class="fdbs-orient-warn" style="margin-top:4px;">It is unclear whether this lead has one marker or two (${Math.round(ctRes.layoutProb * 100)}% for the layout used).</div>` : ""}
           ${hasPostMRI ? `<div class="fdbs-orient-warn" style="margin-top:4px;">Post-op MRI susceptibility voids (~3–4 mm) obscure the sub-mm orientation marker. Use <b>Thin-Slice Post-op CT</b> or <b>Dual-Plane X-Ray</b> for true orientation.</div>` : ""}
         </div>
       `;

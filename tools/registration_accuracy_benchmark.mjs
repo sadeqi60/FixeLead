@@ -17,14 +17,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC = path.join(ROOT, "fixel_dbs_app", "static");
 
 const args = process.argv.slice(2);
-const forceJsFallback = args.includes("--js-fallback");
 
 // Allow the browser-oriented WASM loader to fetch file:// URLs under Node
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.startsWith("file:")) {
-    if (forceJsFallback && u.includes(".wasm")) return new Response("disabled", { status: 404 });
     const cleanUrl = u.split("?")[0];
     const buf = await readFile(fileURLToPath(cleanUrl));
     return new Response(buf, { status: 200 });
@@ -34,7 +32,7 @@ globalThis.fetch = async (url, init) => {
 const _warn = console.warn;
 console.warn = (...a) => {
   const msg = String(a[0]);
-  if (!msg.includes("WebGPU") && !(forceJsFallback && msg.includes("fallback to JS"))) _warn(...a);
+  if (!msg.includes("WebGPU")) _warn(...a);
 };
 
 const P = await import(pathToFileURL(path.join(STATIC, "pipeline.js")).href);

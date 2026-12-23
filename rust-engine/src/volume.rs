@@ -21,6 +21,8 @@ pub struct Volume {
     pub max: f32,
     pub p2: f32,
     pub p98: f32,
+    /// Set for a skull-stripped template: the region where it says something about the patient.
+    pub shell: Option<ShellMask>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +213,7 @@ impl Volume {
             max,
             p2,
             p98,
+            shell: None,
         }
     }
 
@@ -255,7 +258,12 @@ impl Volume {
         let fx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
         let fy = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
         let fz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
+        self.sample_voxel(fx, fy, fz)
+    }
 
+    /// Trilinear value at a voxel position, 0 outside the volume.
+    #[inline(always)]
+    pub fn sample_voxel(&self, fx: f64, fy: f64, fz: f64) -> f32 {
         let [nx, ny, nz] = self.shape;
         if fx < 0.0 || fy < 0.0 || fz < 0.0 {
             return 0.0;
@@ -351,7 +359,7 @@ impl Volume {
         self.estimate_centroid_impl(false)
     }
 
-    /// Estimate intracranial head center-of-mass with automatic 175 mm superior-apex
+    /// Estimate intracranial head center-of-mass with automatic 150 mm superior-apex
     /// (`robustfov`-style) neck cropping so full-neck clinical T1/CT scans align cleanly
     /// onto cropped MNI152 brain templates without inferior neck-pull bias.
     pub fn estimate_head_centroid(&self) -> [f64; 3] {
@@ -398,8 +406,8 @@ impl Volume {
             zs.sort_by(|u, v| u.partial_cmp(v).unwrap_or(std::cmp::Ordering::Equal));
             let z_top = zs[((zs.len() - 1) as f64 * 0.995) as usize];
             let z_min = zs[0];
-            if z_top - z_min > 180.0 {
-                z_top - 175.0
+            if z_top - z_min > 155.0 {
+                z_top - 150.0
             } else {
                 f64::NEG_INFINITY
             }
@@ -741,6 +749,64 @@ pub fn integrate_svf_3d(
     (u0, u1, u2)
 }
 
+/// Residual offset (mm) between two registered scans: how far the similarity peak on a fresh set of sample points
+/// lies from the current solution.
+pub fn residual_shift_mm(
+    fixed: &Volume,
+    moving: &Volume,
+    m: &[f64; 16],
+    warp: Option<&WarpField>,
+    is_ct: bool,
+    roi: Roi3D,
+    step_mm: f64,
+    seed: u64,
+) -> f64 {
+    let grid = sample_fixed_jittered(fixed, step_mm, roi, 32, seed, 0.15);
+    let mask_max = if is_ct { 1800.0 } else { f32::INFINITY };
+    let eval = |d: [f64; 3]| {
+        let mut g = grid.clone();
+        for p in g.pts.chunks_exact_mut(3) {
+            for k in 0..3 {
+                p[k] += d[k] as f32;
+            }
+        }
+        compute_nmi_pv_with_warp(&g, moving, m, warp, 32, mask_max, is_ct)
+    };
+    let f0 = eval([0.0; 3]);
+    if f0 <= 1.001 {
+        return 0.0;
+    }
+    // First look 2 mm away along each axis, in case the registration is far off
+    let (mut base, mut fb) = ([0.0; 3], f0);
+    for d in [-2.0, 2.0] {
+        for k in 0..3 {
+            let mut p = [0.0; 3];
+            p[k] = d;
+            let f = eval(p);
+            if f > fb + 5e-4 {
+                (base, fb) = (p, f);
+            }
+        }
+    }
+    const H: f64 = 0.75;
+    let mut peak = base;
+    for k in 0..3 {
+        let side = |s: f64| {
+            let mut p = base;
+            p[k] += s * H;
+            eval(p)
+        };
+        let (fp, fm) = (side(1.0), side(-1.0));
+        let den = fp - 2.0 * fb + fm;
+        if den < -1e-7 {
+            peak[k] += (0.5 * (fm - fp) / den * H).clamp(-H, H);
+        }
+    }
+    // A gain this small is within sampling noise, so shrink it smoothly to zero
+    let w = ((eval(peak) - f0).max(0.0) / 3.5e-4).min(1.0);
+    w * (peak[0] * peak[0] + peak[1] * peak[1] + peak[2] * peak[2]).sqrt()
+}
+
 /// Sample fixed (MNI or Pre-op) and affine-aligned moving volume onto an N^3 RAS grid
 /// centered at `center` with isotropic spacing `sp` mm, normalized to [0, 1].
 pub fn sample_roi_pair(
@@ -774,6 +840,11 @@ pub fn sample_roi_pair(
             let base = ix * nn + iy * n;
             for iz in 0..n {
                 let wz = center[2] + (iz as f64 - half) * sp;
+                if let Some(sh) = &fixed.shell {
+                    if !sh.contains(wx, wy, wz) {
+                        continue; // outside the template brain: no evidence, so leave both images at background
+                    }
+                }
                 let fv = fixed.sample_world(wx, wy, wz);
                 let mp = transform_pt(fixed_to_moving, wx, wy, wz);
                 let mv = moving.sample_world(mp[0], mp[1], mp[2]);
@@ -1131,6 +1202,7 @@ pub fn sample_fixed_grid(vol: &Volume, step_mm: f64, roi: Roi3D, n_bins: usize) 
 // ---------------------------------------------------------------------------------------------
 
 /// Fixed-image sample set with continuous (fractional) intensity-bin coordinates.
+#[derive(Clone)]
 pub struct PvSampleGrid {
     pub pts: Vec<f32>,
     pub fb: Vec<f32>,
@@ -1147,6 +1219,36 @@ impl PvSampleGrid {
     pub fn extend_from(&mut self, other: &PvSampleGrid) {
         self.pts.extend_from_slice(&other.pts);
         self.fb.extend_from_slice(&other.fb);
+        self.sort_tiles();
+    }
+    /// Every `k`-th sample: an even thinning, because the list is ordered by tiles.
+    pub fn thin(&self, k: usize) -> PvSampleGrid {
+        PvSampleGrid {
+            pts: self.pts.chunks_exact(3).step_by(k).flatten().copied().collect(),
+            fb: self.fb.iter().step_by(k).copied().collect(),
+        }
+    }
+    /// Order samples by 8 mm tiles, so neighbours in the list are neighbours in memory (fewer cache misses).
+    fn sort_tiles(&mut self) {
+        let n = self.fb.len();
+        let mut keyed: Vec<(u64, u32)> = (0..n)
+            .map(|i| {
+                let q = |v: f32| ((v + 1024.0) * 0.125).clamp(0.0, 255.0) as u64;
+                let f = |v: f32| ((v + 1024.0) * 2.0).clamp(0.0, 4095.0) as u64;
+                let (x, y, z) = (self.pts[3 * i], self.pts[3 * i + 1], self.pts[3 * i + 2]);
+                ((q(z) << 52) | (q(y) << 44) | (q(x) << 36) | (f(z) << 24) | (f(y) << 12) | f(x), i as u32)
+            })
+            .collect();
+        keyed.sort_unstable();
+        let mut pts = Vec::with_capacity(self.pts.len());
+        let mut fb = Vec::with_capacity(n);
+        for &(_, i) in &keyed {
+            let i = i as usize;
+            pts.extend_from_slice(&self.pts[3 * i..3 * i + 3]);
+            fb.push(self.fb[i]);
+        }
+        self.pts = pts;
+        self.fb = fb;
     }
 }
 
@@ -1179,6 +1281,7 @@ pub fn ct_bin_coord(hu: f32, n_bins: usize) -> f32 {
 /// Jittered (stratified random) sampling of the fixed image: one sample per `step_mm` cell, at a
 /// deterministic pseudo-random position inside the cell. `fg_frac` keeps only that fraction of pure
 /// background samples (fixed intensity <= p2), which concentrates the cost on anatomy and boundaries.
+/// A volume with a `shell` keeps every sample inside the shell and none outside it.
 pub fn sample_fixed_jittered(
     vol: &Volume,
     step_mm: f64,
@@ -1203,7 +1306,11 @@ pub fn sample_fixed_jittered(
                 let pz = z + (lcg_next(&mut st) - 0.5) * step_mm;
                 let keep_draw = lcg_next(&mut st);
                 if let Some(v) = vol.sample_world_checked(px, py, pz) {
-                    if v > lo || keep_draw < bg_keep_frac {
+                    let keep = match &vol.shell {
+                        Some(sh) => sh.contains(px, py, pz),
+                        None => v > lo || keep_draw < bg_keep_frac,
+                    };
+                    if keep {
                         pts.push(px as f32);
                         pts.push(py as f32);
                         pts.push(pz as f32);
@@ -1216,7 +1323,80 @@ pub fn sample_fixed_jittered(
         }
         x += step_mm;
     }
-    PvSampleGrid { pts, fb }
+    let mut g = PvSampleGrid { pts, fb };
+    g.sort_tiles();
+    g
+}
+
+/// City-block distance (mm) from every voxel of a skull-stripped template to its foreground, up to `max_mm`.
+/// Template background is "no data", not "air": in a patient scan the same place holds CSF, skull and scalp.
+/// Samples far outside the brain therefore reward fitting the brain outline to the patient's scalp, so
+/// normalization keeps only a thin shell of background, which still marks the brain surface.
+#[derive(Clone, Debug)]
+pub struct ShellMask {
+    dist: Vec<u8>,
+    shape: [usize; 3],
+    inv_affine: [f64; 16],
+    max_mm: f64,
+    step_mm: f64,
+}
+
+impl ShellMask {
+    pub fn new(vol: &Volume, max_mm: f64) -> Self {
+        let [nx, ny, nz] = vol.shape;
+        let lo = vol.p2.max(vol.min + (vol.max - vol.min) * 0.05);
+        let step_mm = vol.spacing.iter().cloned().fold(f64::INFINITY, f64::min).max(0.1);
+        let layers = ((max_mm / step_mm).round() as usize).clamp(1, 60);
+        let mut dist = vec![255u8; nx * ny * nz];
+        let mut front: Vec<usize> = Vec::new();
+        for x in 0..nx {
+            for y in 0..ny {
+                for z in 0..nz {
+                    let c = (x * ny + y) * nz + z;
+                    let i = match vol.order {
+                        MemoryOrder::F => x + nx * (y + ny * z),
+                        MemoryOrder::C => c,
+                    };
+                    if vol.data[i] > lo {
+                        dist[c] = 0;
+                        front.push(c);
+                    }
+                }
+            }
+        }
+        for s in 1..=layers {
+            let mut next = Vec::new();
+            for &i in &front {
+                let (x, y, z) = (i / (ny * nz), (i / nz) % ny, i % nz);
+                let mut visit = |j: usize| {
+                    if dist[j] == 255 {
+                        dist[j] = s as u8;
+                        next.push(j);
+                    }
+                };
+                if x > 0 { visit(i - ny * nz); }
+                if x + 1 < nx { visit(i + ny * nz); }
+                if y > 0 { visit(i - nz); }
+                if y + 1 < ny { visit(i + nz); }
+                if z > 0 { visit(i - 1); }
+                if z + 1 < nz { visit(i + 1); }
+            }
+            front = next;
+        }
+        Self { dist, shape: vol.shape, inv_affine: vol.inv_affine, max_mm, step_mm }
+    }
+
+    #[inline]
+    pub fn contains(&self, wx: f64, wy: f64, wz: f64) -> bool {
+        let p = transform_pt(&self.inv_affine, wx, wy, wz);
+        let [nx, ny, nz] = self.shape;
+        let (x, y, z) = (p[0].round(), p[1].round(), p[2].round());
+        if x < 0.0 || y < 0.0 || z < 0.0 || x >= nx as f64 || y >= ny as f64 || z >= nz as f64 {
+            return false;
+        }
+        let d = self.dist[(x as usize * ny + y as usize) * nz + z as usize];
+        d != 255 && d as f64 * self.step_mm <= self.max_mm + 1e-6
+    }
 }
 
 /// Parzen-window (linear B-spline) partial-volume NMI with optional 3D nonlinear `WarpField`.
@@ -1232,7 +1412,6 @@ pub fn compute_nmi_pv_with_warp(
     is_ct_moving: bool,
 ) -> f64 {
     let nb = n_bins.min(32);
-    let mut hist = [0.0f64; 32 * 32];
     let vm = mat4_mul(&moving.inv_affine, fixed_to_moving);
     let lo = moving.p2;
     let inv_range = 1.0f32 / (moving.p98 - lo).max(1e-5);
@@ -1240,22 +1419,50 @@ pub fn compute_nmi_pv_with_warp(
     let mut used = 0usize;
     let max_c = nb as f32 - 1.0;
 
-    for i in 0..n_pts {
-        let mut px = grid.pts[i * 3] as f64;
-        let mut py = grid.pts[i * 3 + 1] as f64;
-        let mut pz = grid.pts[i * 3 + 2] as f64;
+    let [nx, ny, nz] = moving.shape;
+    if nx < 2 || ny < 2 || nz < 2 || moving.data.len() < nx * ny * nz || nb < 2 {
+        return 0.0;
+    }
+    let (sx, sy, sz) = match moving.order {
+        MemoryOrder::F => (1, nx, nx * ny),
+        MemoryOrder::C => (ny * nz, nz, 1),
+    };
+    let lim = [(nx - 1) as f64, (ny - 1) as f64, (nz - 1) as f64];
+    let d = &moving.data[..nx * ny * nz];
+    let mut hist = [0.0f64; 32 * 32];
+
+    for (p, &fc) in grid.pts.chunks_exact(3).zip(&grid.fb) {
+        let (mut px, mut py, mut pz) = (p[0] as f64, p[1] as f64, p[2] as f64);
         if let Some(wf) = warp {
-            let d = wf.sample_world(px, py, pz);
-            px += d[0];
-            py += d[1];
-            pz += d[2];
+            let w = wf.sample_world(px, py, pz);
+            px += w[0];
+            py += w[1];
+            pz += w[2];
         }
         let fx = vm[0] * px + vm[1] * py + vm[2] * pz + vm[3];
         let fy = vm[4] * px + vm[5] * py + vm[6] * pz + vm[7];
         let fz = vm[8] * px + vm[9] * py + vm[10] * pz + vm[11];
-        let mv = match moving.sample_voxel_checked(fx, fy, fz) {
-            Some(v) => v,
-            None => continue,
+        if !(fx >= 0.0 && fy >= 0.0 && fz >= 0.0 && fx <= lim[0] && fy <= lim[1] && fz <= lim[2]) {
+            continue;
+        }
+        let x0 = (fx as usize).min(nx - 2);
+        let y0 = (fy as usize).min(ny - 2);
+        let z0 = (fz as usize).min(nz - 2);
+        let tx = (fx - x0 as f64) as f32;
+        let ty = (fy - y0 as f64) as f32;
+        let tz = (fz - z0 as f64) as f32;
+        let i = x0 * sx + y0 * sy + z0 * sz;
+        // SAFETY: x0 <= nx-2, y0 <= ny-2, z0 <= nz-2, so all eight corners lie inside `d`.
+        let mv = unsafe {
+            let g = |k: usize| *d.get_unchecked(i + k);
+            let (a0, a1, a2, a3) = (g(0), g(sy), g(sz), g(sy + sz));
+            let c00 = a0 + (g(sx) - a0) * tx;
+            let c10 = a1 + (g(sx + sy) - a1) * tx;
+            let c01 = a2 + (g(sx + sz) - a2) * tx;
+            let c11 = a3 + (g(sx + sy + sz) - a3) * tx;
+            let c0 = c00 + (c10 - c00) * ty;
+            let c1 = c01 + (c11 - c01) * ty;
+            c0 + (c1 - c0) * tz
         };
         if mv > mask_max_moving {
             continue;
@@ -1265,19 +1472,26 @@ pub fn compute_nmi_pv_with_warp(
         } else {
             mri_bin_coord(mv, lo, inv_range, nb)
         };
-        let fc = grid.fb[i];
         let f0 = (fc.min(max_c - 1e-4)) as usize;
         let m0 = (mc.min(max_c - 1e-4)) as usize;
         let wf = (fc - f0 as f32) as f64;
         let wm = (mc - m0 as f32) as f64;
-        let r0 = f0 * nb;
-        let r1 = r0 + nb;
-        hist[r0 + m0] += (1.0 - wf) * (1.0 - wm);
-        hist[r0 + m0 + 1] += (1.0 - wf) * wm;
-        hist[r1 + m0] += wf * (1.0 - wm);
-        hist[r1 + m0 + 1] += wf * wm;
+        let r = f0 * nb + m0;
+        debug_assert!(f0 + 1 < nb && m0 + 1 < nb);
+        // SAFETY: both bin coordinates are clamped to [0, nb - 1), so f0, m0 <= nb - 2.
+        unsafe {
+            let hi = wf * wm;
+            *hist.get_unchecked_mut(r) += 1.0 - wf - wm + hi;
+            *hist.get_unchecked_mut(r + 1) += wm - hi;
+            *hist.get_unchecked_mut(r + nb) += wf - hi;
+            *hist.get_unchecked_mut(r + nb + 1) += hi;
+        }
         used += 1;
     }
+    nmi_from_hist(&hist, nb, used, n_pts)
+}
+
+fn nmi_from_hist(hist: &[f64; 32 * 32], nb: usize, used: usize, n_pts: usize) -> f64 {
     if used < 200usize.max((n_pts as f64 * 0.40) as usize) {
         return 0.0;
     }

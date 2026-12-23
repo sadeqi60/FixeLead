@@ -7,24 +7,28 @@ pub mod ants_syn;
 pub mod cerebnet;
 pub mod elastix;
 pub mod fireants;
+pub mod leads;
 pub mod orientation;
 pub mod rigid_affine;
 pub mod unigradicon;
 pub mod volume;
+pub mod vta;
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::acapulco::run_acapulco_registration;
 use crate::ants_syn::{run_ants_syn, SyNConfig};
 use crate::cerebnet::run_cerebnet_registration;
 use crate::elastix::{run_elastix_bspline, ElastixConfig};
 use crate::fireants::{run_fireants, FireANTsConfig};
-use crate::orientation::{estimate_lead_orientation_ct_ex_rust, OrientationResult, WarpNudge};
-use crate::rigid_affine::{coregister_rigid_6dof, normalize_affine_12dof};
+use crate::leads::{reconstruct_ct, reconstruct_mri, LeadScan, Mapping};
+use crate::orientation::{estimate_lead_orientation_ct_ex_rust, map_mni_to_ct_world, resample_u8, OrientationResult, WarpNudge};
+use crate::rigid_affine::{coregister_rigid_6dof, normalize_affine_12dof, RigidAffineResult, MNI_BRAIN_ROI, TEMPLATE_SHELL_MM};
 use crate::unigradicon::run_unigradicon_masked;
 use crate::volume::{
-    compute_nmi_pv_with_warp, integrate_svf_3d, sample_fixed_jittered, transform_pt, MemoryOrder,
-    Roi3D, Volume, WarpField,
+    compute_nmi_pv_with_warp, integrate_svf_3d, residual_shift_mm, sample_fixed_jittered, sample_roi_pair, transform_pt,
+    MemoryOrder, Roi3D, ShellMask, Volume, WarpField,
 };
 
 // ---- Zero-copy Linear Memory Allocator for JS <-> WASM ----
@@ -61,9 +65,15 @@ struct EngineState {
     warp_dx: Vec<f32>,
     warp_dy: Vec<f32>,
     warp_dz: Vec<f32>,
-    svf_out: Vec<f32>,
+    out_f32: Vec<f32>,
+    out_f64: Vec<f64>,
     resampled_u8: Vec<u8>,
     orient: Option<OrientationResult>,
+    volumes: Vec<Option<Rc<Volume>>>,
+    warp: Option<WarpField>,
+    nudge: Option<WarpNudge>,
+    /// Linear registrations of the loaded scans, which every engine starts from.
+    linear: Vec<([u32; 4], RigidAffineResult)>,
 }
 
 impl Default for EngineState {
@@ -88,9 +98,14 @@ impl Default for EngineState {
             warp_dx: Vec::new(),
             warp_dy: Vec::new(),
             warp_dz: Vec::new(),
-            svf_out: Vec::new(),
+            out_f32: Vec::new(),
+            out_f64: Vec::new(),
             resampled_u8: Vec::new(),
             orient: None,
+            volumes: Vec::new(),
+            warp: None,
+            nudge: None,
+            linear: Vec::new(),
         }
     }
 }
@@ -123,32 +138,102 @@ fn to_mat16(s: &[f64]) -> [f64; 16] {
     m
 }
 
-fn build_vol(
-    data: &[f32],
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    sx: f64,
-    sy: f64,
-    sz: f64,
-    affine: &[f64],
-    order_is_c: bool,
-    p2: f32,
-    p98: f32,
-    min: f32,
-    max: f32,
-) -> Volume {
-    Volume::from_raw(
-        [nx, ny, nz],
-        [sx, sy, sz],
-        to_mat16(affine),
-        data.to_vec(),
-        if order_is_c { MemoryOrder::C } else { MemoryOrder::F },
-        p2,
-        p98,
-        min,
-        max,
-    )
+// ---- Scans kept between calls, so each one crosses from JavaScript once ----
+
+fn vol(h: u32) -> Rc<Volume> {
+    STATE.with(|s| s.borrow().volumes[h as usize].clone().expect("released volume"))
+}
+
+/// Room for a scan. The caller then writes the voxels at `volume_data`.
+///
+/// # Safety
+/// `affine` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn volume_new(
+    nx: usize, ny: usize, nz: usize, sx: f64, sy: f64, sz: f64, affine: *const f64, order_is_c: u32,
+    p2: f32, p98: f32, min: f32, max: f32,
+) -> u32 {
+    let order = if order_is_c != 0 { MemoryOrder::C } else { MemoryOrder::F };
+    let data = vec![0.0f32; nx * ny * nz];
+    let v = Volume::from_raw([nx, ny, nz], [sx, sy, sz], to_mat16(slice_f64(affine, 16)), data, order, p2, p98, min, max);
+    STATE.with(|s| {
+        let list = &mut s.borrow_mut().volumes;
+        let i = list.iter().position(|v| v.is_none()).unwrap_or_else(|| {
+            list.push(None);
+            list.len() - 1
+        });
+        list[i] = Some(Rc::new(v));
+        i as u32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn volume_data(h: u32) -> *mut f32 {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = s.volumes[h as usize].as_mut().and_then(Rc::get_mut).expect("volume in use");
+        v.data.as_mut_ptr()
+    })
+}
+
+/// Mark a loaded volume as the skull-stripped template. See `ShellMask`.
+#[no_mangle]
+pub extern "C" fn volume_mark_template(h: u32) {
+    let shell = ShellMask::new(&vol(h), TEMPLATE_SHELL_MM);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = s.volumes[h as usize].as_mut().and_then(Rc::get_mut).expect("volume in use");
+        v.shell = Some(shell);
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn volume_free(h: u32) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.volumes[h as usize] = None;
+        s.linear.clear(); // the number may be given to another scan
+    })
+}
+
+/// The linear registration stored under `key`, computed on first use.
+fn linear_once(key: [u32; 4], compute: impl FnOnce() -> RigidAffineResult) -> RigidAffineResult {
+    let known = STATE.with(|s| s.borrow().linear.iter().find(|r| r.0 == key).map(|r| r.1.clone()));
+    known.unwrap_or_else(|| {
+        let r = compute();
+        STATE.with(|s| s.borrow_mut().linear.push((key, r.clone())));
+        r
+    })
+}
+
+/// Warp used by the next call that takes one; `n` = 0 for none. The caller then writes each axis at `warp_data`.
+#[no_mangle]
+pub extern "C" fn warp_set(n: usize, spacing: f64, cx: f64, cy: f64, cz: f64) {
+    let warp = (n > 0).then(|| WarpField::zeros(n, [cx, cy, cz], spacing));
+    STATE.with(|s| s.borrow_mut().warp = warp)
+}
+
+#[no_mangle]
+pub extern "C" fn warp_data(axis: u32) -> *mut f32 {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let w = s.warp.as_mut().expect("no warp set");
+        [&mut w.dx, &mut w.dy, &mut w.dz][axis as usize].as_mut_ptr()
+    })
+}
+
+/// Manual local correction used by the next call that takes one.
+#[no_mangle]
+pub extern "C" fn nudge_set(on: u32, cx: f64, cy: f64, cz: f64, dx: f64, dy: f64, dz: f64, sigma: f64) {
+    let nudge = (on != 0).then_some(WarpNudge { cx, cy, cz, dx, dy, dz, sigma });
+    STATE.with(|s| s.borrow_mut().nudge = nudge)
+}
+
+fn take_warp() -> (Option<WarpField>, Option<WarpNudge>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        (s.warp.take(), s.nudge.take())
+    })
 }
 
 // ---- Result Getters ----
@@ -224,13 +309,23 @@ pub extern "C" fn res_warp_dz_ptr() -> *const f32 {
 }
 
 #[no_mangle]
-pub extern "C" fn res_svf_ptr() -> *const f32 {
-    STATE.with(|s| s.borrow().svf_out.as_ptr())
+pub extern "C" fn res_f32_ptr() -> *const f32 {
+    STATE.with(|s| s.borrow().out_f32.as_ptr())
 }
 
 #[no_mangle]
-pub extern "C" fn res_svf_len() -> usize {
-    STATE.with(|s| s.borrow().svf_out.len())
+pub extern "C" fn res_f32_len() -> usize {
+    STATE.with(|s| s.borrow().out_f32.len())
+}
+
+#[no_mangle]
+pub extern "C" fn res_f64_ptr() -> *const f64 {
+    STATE.with(|s| s.borrow().out_f64.as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn res_f64_len() -> usize {
+    STATE.with(|s| s.borrow().out_f64.len())
 }
 
 #[no_mangle]
@@ -321,6 +416,14 @@ pub extern "C" fn res_orient_is_dual_marker() -> u32 {
     STATE.with(|s| s.borrow().orient.as_ref().map_or(0, |o| u32::from(o.is_dual_marker)))
 }
 #[no_mangle]
+pub extern "C" fn res_orient_marker_disagreement() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(0.0, |o| o.marker_disagreement_deg))
+}
+#[no_mangle]
+pub extern "C" fn res_orient_layout_prob() -> f64 {
+    STATE.with(|s| s.borrow().orient.as_ref().map_or(1.0, |o| o.layout_prob))
+}
+#[no_mangle]
 pub extern "C" fn res_orient_polar_quality_id() -> u32 {
     STATE.with(|s| {
         s.borrow().orient.as_ref().map_or(2, |o| match o.polar_quality.as_str() {
@@ -405,31 +508,14 @@ fn calibrate_warp_parzen_nmi(
 ///   5 = unigradicon
 ///   6 = acapulco
 #[no_mangle]
-pub unsafe extern "C" fn coregister_rust(
-    ct_ptr: *const f32, ct_nx: usize, ct_ny: usize, ct_nz: usize,
-    ct_sx: f64, ct_sy: f64, ct_sz: f64, ct_aff_ptr: *const f64, ct_is_c: u32,
-    ct_p2: f32, ct_p98: f32, ct_min: f32, ct_max: f32,
-    mri_ptr: *const f32, mri_nx: usize, mri_ny: usize, mri_nz: usize,
-    mri_sx: f64, mri_sy: f64, mri_sz: f64, mri_aff_ptr: *const f64, mri_is_c: u32,
-    mri_p2: f32, mri_p98: f32, mri_min: f32, mri_max: f32,
-    brain_shift_pass: u32,
-    is_ct: u32,
-    method_id: u32,
-    grid_n: usize,
+pub extern "C" fn coregister_rust(
+    ct: u32, mri: u32, brain_shift_pass: u32, is_ct: u32, method_id: u32, grid_n: usize,
 ) -> u32 {
-    let ct_vol = build_vol(
-        slice_f32(ct_ptr, ct_nx * ct_ny * ct_nz),
-        ct_nx, ct_ny, ct_nz, ct_sx, ct_sy, ct_sz,
-        slice_f64(ct_aff_ptr, 16), ct_is_c != 0, ct_p2, ct_p98, ct_min, ct_max,
-    );
-    let mri_vol = build_vol(
-        slice_f32(mri_ptr, mri_nx * mri_ny * mri_nz),
-        mri_nx, mri_ny, mri_nz, mri_sx, mri_sy, mri_sz,
-        slice_f64(mri_aff_ptr, 16), mri_is_c != 0, mri_p2, mri_p98, mri_min, mri_max,
-    );
-
+    let (ct_vol, mri_vol) = (vol(ct), vol(mri));
     let is_ct_b = is_ct != 0;
-    let rigid = coregister_rigid_6dof(&ct_vol, &mri_vol, brain_shift_pass != 0, is_ct_b);
+    let rigid = linear_once([ct, mri, brain_shift_pass, is_ct], || {
+        coregister_rigid_6dof(&ct_vol, &mri_vol, brain_shift_pass != 0, is_ct_b)
+    });
     let n = grid_n.clamp(24, 64);
     let c_mri = mri_vol.estimate_centroid();
 
@@ -510,31 +596,17 @@ pub unsafe extern "C" fn coregister_rust(
 ///   4 = cerebnet
 ///   5 = unigradicon
 ///   6 = acapulco
+///
+/// # Safety
+/// The auxiliary pointers must cover their lengths.
 #[no_mangle]
 pub unsafe extern "C" fn normalize_rust(
-    mri_ptr: *const f32, mri_nx: usize, mri_ny: usize, mri_nz: usize,
-    mri_sx: f64, mri_sy: f64, mri_sz: f64, mri_aff_ptr: *const f64, mri_is_c: u32,
-    mri_p2: f32, mri_p98: f32, mri_min: f32, mri_max: f32,
-    mni_ptr: *const f32, mni_nx: usize, mni_ny: usize, mni_nz: usize,
-    mni_sx: f64, mni_sy: f64, mni_sz: f64, mni_aff_ptr: *const f64, mni_is_c: u32,
-    mni_p2: f32, mni_p98: f32, mni_min: f32, mni_max: f32,
-    method_id: u32,
-    grid_n: usize,
+    mri: u32, mni: u32, method_id: u32, grid_n: usize,
     aux_mov_ptr: *const f32, aux_mov_len: usize,
     aux_fix_ptr: *const f32, aux_fix_len: usize,
 ) -> u32 {
-    let mri_vol = build_vol(
-        slice_f32(mri_ptr, mri_nx * mri_ny * mri_nz),
-        mri_nx, mri_ny, mri_nz, mri_sx, mri_sy, mri_sz,
-        slice_f64(mri_aff_ptr, 16), mri_is_c != 0, mri_p2, mri_p98, mri_min, mri_max,
-    );
-    let mni_vol = build_vol(
-        slice_f32(mni_ptr, mni_nx * mni_ny * mni_nz),
-        mni_nx, mni_ny, mni_nz, mni_sx, mni_sy, mni_sz,
-        slice_f64(mni_aff_ptr, 16), mni_is_c != 0, mni_p2, mni_p98, mni_min, mni_max,
-    );
-
-    let aff = normalize_affine_12dof(&mri_vol, &mni_vol);
+    let (mri_vol, mni_vol) = (vol(mri), vol(mni));
+    let aff = linear_once([mri, mni, u32::MAX, u32::MAX], || normalize_affine_12dof(&mri_vol, &mni_vol));
     let n = grid_n.clamp(24, 64);
     let aux_m_sl = slice_f32(aux_mov_ptr, aux_mov_len);
     let aux_f_sl = slice_f32(aux_fix_ptr, aux_fix_len);
@@ -588,11 +660,8 @@ pub unsafe extern "C" fn normalize_rust(
         wf_opt = Some(cwf);
     }
 
-    let whole_roi = Roi3D {
-        xmin: -72.0, xmax: 72.0, ymin: -106.0, ymax: 74.0, zmin: -62.0, zmax: 80.0,
-    };
     let final_nmi = if let Some(ref wf) = wf_opt {
-        let g_eval = sample_fixed_jittered(&mni_vol, 6.0, whole_roi, 32, 22, 0.4);
+        let g_eval = sample_fixed_jittered(&mni_vol, 6.0, MNI_BRAIN_ROI, 32, 22, 0.25);
         let wn = compute_nmi_pv_with_warp(&g_eval, &mri_vol, &aff.matrix, Some(wf), 32, f32::INFINITY, false);
         if wn > 0.0 { ((wn * 1000.0).round() / 1000.0).max(aff.nmi_after) } else { aff.nmi_after }
     } else {
@@ -626,70 +695,217 @@ pub unsafe extern "C" fn normalize_rust(
     1
 }
 
-/// Fast Rust Scaling-and-Squaring SVF integration (for SynthMorph ONNX).
+/// Turn SynthMorph's two velocity fields (forward and swapped inputs, LIA voxel units) into a warp in mm on the RAS
+/// grid: antisymmetric average, scaling and squaring, clamp, and a taper over the outer 3 voxels.
+///
+/// # Safety
+/// Both pointers must cover 3 n^3 values.
 #[no_mangle]
-pub unsafe extern "C" fn integrate_svf_rust(
-    v0_ptr: *const f32, v1_ptr: *const f32, v2_ptr: *const f32, n: usize, steps: usize,
-) -> usize {
+pub unsafe extern "C" fn synthmorph_warp(
+    fw: *const f32, bw: *const f32, n: usize, spacing: f64, cx: f64, cy: f64, cz: f64,
+) {
     let nv = n * n * n;
-    let (u0, u1, u2) = integrate_svf_3d(
-        slice_f32(v0_ptr, nv),
-        slice_f32(v1_ptr, nv),
-        slice_f32(v2_ptr, nv),
-        n,
-        steps,
-    );
+    let (fw, bw) = (slice_f32(fw, 3 * nv), slice_f32(bw, 3 * nv));
+    let v: Vec<f32> = fw.iter().zip(bw).map(|(a, b)| 0.5 * (a - b)).collect();
+    let (l, i, a) = integrate_svf_3d(&v[..nv], &v[nv..2 * nv], &v[2 * nv..], n, 5);
+    let mut wf = WarpField::zeros(n, [cx, cy, cz], spacing);
+    let half = (n as f64 - 1.0) * 0.5;
+    let edge = |k: usize| (k.min(n - 1 - k) as f32 / 3.0).min(1.0);
+    let deep = |k: usize| (k as f64 - half).abs() <= 12.0;
+    let (mut max_d, mut sum, mut count) = (0.0f64, 0.0f64, 0usize);
+    let sp = spacing as f32;
+    for i0 in 0..n {
+        for i1 in 0..n {
+            for i2 in 0..n {
+                let (ix, iy, iz) = (n - 1 - i0, i2, n - 1 - i1);
+                let from = (i0 * n + i1) * n + i2;
+                let to = (ix * n + iy) * n + iz;
+                let w = edge(i0) * edge(i1) * edge(i2);
+                let d = [-sp * l[from], sp * a[from], -sp * i[from]].map(|x| x.clamp(-16.0, 16.0) * w);
+                (wf.dx[to], wf.dy[to], wf.dz[to]) = (d[0], d[1], d[2]);
+                let mag = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f64).sqrt();
+                max_d = max_d.max(mag);
+                if deep(ix) && deep(iy) && deep(iz) {
+                    sum += mag;
+                    count += 1;
+                }
+            }
+        }
+    }
     STATE.with(|st| {
         let mut s = st.borrow_mut();
-        s.svf_out.clear();
-        s.svf_out.reserve(nv * 3);
-        s.svf_out.extend_from_slice(&u0);
-        s.svf_out.extend_from_slice(&u1);
-        s.svf_out.extend_from_slice(&u2);
-        s.svf_out.len()
+        s.max_disp_mm = (max_d * 10.0).round() / 10.0;
+        s.mean_sub_disp_mm = (sum / count.max(1) as f64 * 100.0).round() / 100.0;
+        s.warp_n = n;
+        s.warp_spacing = spacing;
+        s.warp_center = wf.center;
+        (s.warp_dx, s.warp_dy, s.warp_dz) = (wf.dx, wf.dy, wf.dz);
+    })
+}
+
+/// SynthMorph inputs on an n^3 LIA grid, each scaled to 0..1: the fixed image, then the moving one.
+///
+/// # Safety
+/// `m` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn synthmorph_inputs(
+    fixed: u32, moving: u32, m: *const f64, n: usize, cx: f64, cy: f64, cz: f64, sp: f64, is_ct: u32,
+) {
+    let (f, v) = (vol(fixed), vol(moving));
+    let m = to_mat16(slice_f64(m, 16));
+    let half = (n as f64 - 1.0) * 0.5;
+    let nv = n * n * n;
+    let mut out = vec![f32::NAN; 2 * nv];
+    let (fix, mov) = out.split_at_mut(nv);
+    for i in 0..nv {
+        let (i0, i1, i2) = (i / (n * n), i / n % n, i % n);
+        let (x, y, z) = (cx + (half - i0 as f64) * sp, cy + (i2 as f64 - half) * sp, cz + (half - i1 as f64) * sp);
+        fix[i] = f.sample_world(x, y, z);
+        if f.shell.as_ref().map_or(true, |s| s.contains(x, y, z)) {
+            let p = transform_pt(&m, x, y, z);
+            let q = v.sample_world(p[0], p[1], p[2]);
+            // Soft-tissue window for CT, with metal set to its middle
+            mov[i] = if is_ct == 0 { q } else if q > 1600.0 { 25.0 } else { q.clamp(-150.0, 200.0) };
+        }
+    }
+    for part in [fix, mov] {
+        let (lo, hi) = part.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+        let inv = 1.0 / (hi - lo).max(1e-5);
+        // No evidence outside the template brain, so those voxels stay at background
+        part.iter_mut().for_each(|x| *x = if x.is_nan() { 0.0 } else { (*x - lo) * inv });
+    }
+    STATE.with(|s| s.borrow_mut().out_f32 = out)
+}
+
+/// The two images on an n^3 RAS grid, scaled to 0..1, for the WebGPU and ONNX engines: fixed, then moving.
+///
+/// # Safety
+/// `m` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn roi_pair_rust(
+    fixed: u32, moving: u32, m: *const f64, n: usize, cx: f64, cy: f64, cz: f64, sp: f64, is_ct: u32,
+) {
+    let m = to_mat16(slice_f64(m, 16));
+    let (mut a, b) = sample_roi_pair(&vol(fixed), &vol(moving), &m, n, [cx, cy, cz], sp, is_ct != 0);
+    a.extend_from_slice(&b);
+    STATE.with(|s| s.borrow_mut().out_f32 = a)
+}
+
+/// Similarity of two scans under a matrix and the current warp, over a box around (cx, cy, cz).
+///
+/// # Safety
+/// `m` must point to 16 readable values and `roi` to 6 (x, y, z ranges).
+#[no_mangle]
+pub unsafe extern "C" fn nmi_rust(
+    fixed: u32, moving: u32, m: *const f64, roi: *const f64, step_mm: f64, seed: u32, keep_background: f64, is_ct: u32,
+) -> f64 {
+    let (warp, _) = take_warp();
+    let r = slice_f64(roi, 6);
+    let roi = Roi3D { xmin: r[0], xmax: r[1], ymin: r[2], ymax: r[3], zmin: r[4], zmax: r[5] };
+    let g = sample_fixed_jittered(&vol(fixed), step_mm, roi, 32, seed as u64, keep_background);
+    let mask_max = if is_ct != 0 { 1800.0 } else { f32::INFINITY };
+    compute_nmi_pv_with_warp(&g, &vol(moving), &to_mat16(slice_f64(m, 16)), warp.as_ref(), 32, mask_max, is_ct != 0)
+}
+
+/// Correlation of the two images around the deep nuclei and cerebellum, 0 to 1.
+///
+/// # Safety
+/// `m` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn deep_ncc_rust(fixed: u32, moving: u32, m: *const f64) -> f64 {
+    let (warp, _) = take_warp();
+    let (f, v) = (vol(fixed), vol(moving));
+    let m = to_mat16(slice_f64(m, 16));
+    let (mut n, mut sf, mut sm, mut sff, mut smm, mut sfm) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (ix, iy, iz) in (0..23).flat_map(|x| (0..17).flat_map(move |y| (0..13).map(move |z| (x, y, z)))) {
+        let (x, y, z) = (-44.0 + 4.0 * ix as f64, -42.0 + 4.0 * iy as f64, -24.0 + 4.0 * iz as f64);
+        let a = f.sample_world(x, y, z);
+        if a <= f.p2 {
+            continue;
+        }
+        let p = map_mni_to_ct_world(&m, warp.as_ref(), None, x, y, z);
+        let (a, b) = (a as f64, v.sample_world(p[0], p[1], p[2]) as f64);
+        (n, sf, sm, sff, smm, sfm) = (n + 1.0, sf + a, sm + b, sff + a * a, smm + b * b, sfm + a * b);
+    }
+    if n < 50.0 {
+        return 0.0;
+    }
+    let (mf, mm) = (sf / n, sm / n);
+    let (vf, vm) = ((sff / n - mf * mf).max(1e-6), (smm / n - mm * mm).max(1e-6));
+    ((sfm / n - mf * mm) / (vf * vm).sqrt()).clamp(0.0, 1.0)
+}
+
+/// Residual registration offset in mm: whole brain, then deep brain, in the f64 output.
+///
+/// # Safety
+/// `m` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn residual_rust(fixed: u32, moving: u32, m: *const f64, is_ct: u32) {
+    let (warp, _) = take_warp();
+    let (f, v) = (vol(fixed), vol(moving));
+    let m = to_mat16(slice_f64(m, 16));
+    let c = f.estimate_centroid();
+    let around = |x: f64, y0: f64, y1: f64, z0: f64, z1: f64| Roi3D {
+        xmin: c[0] - x, xmax: c[0] + x, ymin: c[1] - y0, ymax: c[1] + y1, zmin: c[2] - z0, zmax: c[2] + z1,
+    };
+    let shift = |roi, step, seed| residual_shift_mm(&f, &v, &m, warp.as_ref(), is_ct != 0, roi, step, seed);
+    let whole = shift(around(62.0, 78.0, 66.0, 54.0, 64.0), 4.2, 777);
+    let deep = shift(around(32.0, 46.0, 22.0, 38.0, 22.0), 2.8, 778);
+    STATE.with(|s| s.borrow_mut().out_f64 = vec![whole, deep])
+}
+
+/// Find the leads. `pre` is the pre-operative MRI for the MRI modality, or u32::MAX. The f64 output holds the two voxel
+/// counts, then per side: found, tip x, y, z, ring, arc, voxels, clean shaft, tip shift (NaN when not refined).
+/// Candidate voxels go to the f32 output.
+///
+/// # Safety
+/// Both matrices must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn reconstruct_leads_rust(
+    post: u32, pre: u32, m_post: *const f64, m_pre: *const f64, is_ct: u32, threshold: f64, refine_tip: u32,
+) {
+    let (warp, nudge) = take_warp();
+    let (m_post, m_pre) = (to_mat16(slice_f64(m_post, 16)), to_mat16(slice_f64(m_pre, 16)));
+    let map = Mapping { matrix: &m_post, warp: warp.as_ref(), nudge: nudge.as_ref() };
+    let post = vol(post);
+    let r: LeadScan = if is_ct != 0 {
+        reconstruct_ct(&post, &map, threshold, refine_tip != 0)
+    } else {
+        let pre = (pre != u32::MAX).then(|| vol(pre));
+        reconstruct_mri(&post, &map, pre.as_deref().map(|p| (p, &m_pre)), threshold)
+    };
+    let mut out = vec![r.left_count as f64, r.right_count as f64];
+    for f in [r.left, r.right] {
+        match f {
+            Some(f) => out.extend([
+                1.0, f.tip[0], f.tip[1], f.tip[2], f.ring_deg, f.arc_deg, f.n_voxels as f64,
+                f64::from(u8::from(f.robust)), f.tip_shift_mm.unwrap_or(f64::NAN),
+            ]),
+            None => out.extend([0.0; 9]),
+        }
+    }
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.out_f64 = out;
+        s.out_f32 = r.points;
     })
 }
 
 /// Fast Rust Directional Lead Orientation Solver
 /// method_id: 0 = diode_v3_rust, 1 = template_ncc_rust, 2 = diode_v2, 3 = com
+///
+/// # Safety
+/// `mni_to_ct_ptr` must point to 16 readable values.
 #[no_mangle]
 pub unsafe extern "C" fn estimate_orientation_rust(
-    ct_ptr: *const f32, ct_nx: usize, ct_ny: usize, ct_nz: usize,
-    ct_sx: f64, ct_sy: f64, ct_sz: f64, ct_aff_ptr: *const f64, ct_is_c: u32,
-    ct_p2: f32, ct_p98: f32, ct_min: f32, ct_max: f32,
-    mni_to_ct_ptr: *const f64,
+    ct: u32, mni_to_ct_ptr: *const f64,
     tip_x: f64, tip_y: f64, tip_z: f64,
     ring_deg: f64, arc_deg: f64, marker_dist_mm: f64,
     method_id: u32,
-    warp_n: usize, warp_spacing: f64,
-    wc_x: f64, wc_y: f64, wc_z: f64,
-    wdx_ptr: *const f32, wdy_ptr: *const f32, wdz_ptr: *const f32,
-    has_nudge: u32, ncx: f64, ncy: f64, ncz: f64, ndx: f64, ndy: f64, ndz: f64, nsig: f64,
 ) -> u32 {
-    let ct_vol = build_vol(
-        slice_f32(ct_ptr, ct_nx * ct_ny * ct_nz),
-        ct_nx, ct_ny, ct_nz, ct_sx, ct_sy, ct_sz,
-        slice_f64(ct_aff_ptr, 16), ct_is_c != 0, ct_p2, ct_p98, ct_min, ct_max,
-    );
+    let ct_vol = vol(ct);
     let mni_to_ct = to_mat16(slice_f64(mni_to_ct_ptr, 16));
-    let wf = if warp_n > 0 && !wdx_ptr.is_null() {
-        let nv = warp_n * warp_n * warp_n;
-        Some(WarpField {
-            dx: slice_f32(wdx_ptr, nv).to_vec(),
-            dy: slice_f32(wdy_ptr, nv).to_vec(),
-            dz: slice_f32(wdz_ptr, nv).to_vec(),
-            n: warp_n,
-            center: [wc_x, wc_y, wc_z],
-            spacing: warp_spacing,
-        })
-    } else {
-        None
-    };
-    let nudge = if has_nudge != 0 {
-        Some(WarpNudge { cx: ncx, cy: ncy, cz: ncz, dx: ndx, dy: ndy, dz: ndz, sigma: nsig })
-    } else {
-        None
-    };
+    let (wf, nudge) = take_warp();
 
     let base_method = method_id & 0xFF;
     let lead_type_id = (method_id >> 8) & 0xFF;
@@ -724,79 +940,24 @@ pub unsafe extern "C" fn estimate_orientation_rust(
 }
 
 /// Ultra-fast full-resolution Rust resampling of warped patient volume to FOCUS subcortical grid.
+///
+/// # Safety
+/// `mni_to_src_ptr` must point to 16 readable values.
 #[no_mangle]
 pub unsafe extern "C" fn resample_subcortex_rust(
-    src_ptr: *const f32, src_nx: usize, src_ny: usize, src_nz: usize,
-    src_sx: f64, src_sy: f64, src_sz: f64, src_aff_ptr: *const f64, src_is_c: u32,
-    src_p2: f32, src_p98: f32, src_min: f32, src_max: f32,
-    mni_to_src_ptr: *const f64,
+    src: u32, mni_to_src_ptr: *const f64,
     gnx: usize, gny: usize, gnz: usize,
     gsx: f64, gsy: f64, gsz: f64,
     gox: f64, goy: f64, goz: f64,
     is_ct: u32,
-    warp_n: usize, warp_spacing: f64,
-    wc_x: f64, wc_y: f64, wc_z: f64,
-    wdx_ptr: *const f32, wdy_ptr: *const f32, wdz_ptr: *const f32,
-    has_nudge: u32, ncx: f64, ncy: f64, ncz: f64, ndx: f64, ndy: f64, ndz: f64, nsig: f64,
 ) -> usize {
-    let src_vol = build_vol(
-        slice_f32(src_ptr, src_nx * src_ny * src_nz),
-        src_nx, src_ny, src_nz, src_sx, src_sy, src_sz,
-        slice_f64(src_aff_ptr, 16), src_is_c != 0, src_p2, src_p98, src_min, src_max,
-    );
+    let src_vol = vol(src);
     let m = to_mat16(slice_f64(mni_to_src_ptr, 16));
-    let wf = if warp_n > 0 && !wdx_ptr.is_null() {
-        let nv = warp_n * warp_n * warp_n;
-        Some(WarpField {
-            dx: slice_f32(wdx_ptr, nv).to_vec(),
-            dy: slice_f32(wdy_ptr, nv).to_vec(),
-            dz: slice_f32(wdz_ptr, nv).to_vec(),
-            n: warp_n,
-            center: [wc_x, wc_y, wc_z],
-            spacing: warp_spacing,
-        })
-    } else {
-        None
-    };
-
-    let nudge_active = has_nudge != 0 && (ndx.abs() > 0.01 || ndy.abs() > 0.01 || ndz.abs() > 0.01);
-    let inv2s2 = if nudge_active { 1.0 / (2.0 * nsig.max(4.0).powi(2)) } else { 0.0 };
-    let p_lo = if is_ct != 0 { -200.0f32 } else { src_vol.p2 };
-    let p_hi = if is_ct != 0 { 2200.0f32 } else { src_vol.p98 };
-    let scale = 255.0f32 / (p_hi - p_lo).max(1e-5);
-
-    let nyz = gny * gnz;
-    let mut out = vec![0u8; gnx * gny * gnz];
-
-    for ix in 0..gnx {
-        let x0 = gox + ix as f64 * gsx;
-        for iy in 0..gny {
-            let y0 = goy + iy as f64 * gsy;
-            let base = ix * nyz + iy * gnz;
-            for iz in 0..gnz {
-                let z0 = goz + iz as f64 * gsz;
-                let mut wx = x0;
-                let mut wy = y0;
-                let mut wz = z0;
-                if let Some(ref w) = wf {
-                    let d = w.sample_world(wx, wy, wz);
-                    wx += d[0];
-                    wy += d[1];
-                    wz += d[2];
-                }
-                if nudge_active {
-                    let d2 = (wx - ncx).powi(2) + (wy - ncy).powi(2) + (wz - ncz).powi(2);
-                    let w = (-d2 * inv2s2).exp();
-                    wx -= ndx * w;
-                    wy -= ndy * w;
-                    wz -= ndz * w;
-                }
-                let tp = transform_pt(&m, wx, wy, wz);
-                let v = src_vol.sample_world(tp[0], tp[1], tp[2]);
-                out[base + iz] = ((v - p_lo) * scale).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
+    let (wf, nudge) = take_warp();
+    let (lo, hi) = if is_ct != 0 { (-200.0, 2200.0) } else { (src_vol.p2, src_vol.p98) };
+    let axis = |n: usize, start: f64, step: f64| (0..n).map(|i| start + i as f64 * step).collect::<Vec<f64>>();
+    let grid = [axis(gnx, gox, gsx), axis(gny, goy, gsy), axis(gnz, goz, gsz)];
+    let out = resample_u8(&src_vol, &m, wf.as_ref(), nudge.as_ref(), &grid, lo, hi);
 
     STATE.with(|st| {
         let mut s = st.borrow_mut();

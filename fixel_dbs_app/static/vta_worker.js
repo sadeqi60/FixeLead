@@ -1,16 +1,21 @@
 // Runs the VTA engine off the main thread. The page keeps one worker for the displayed VTA and a second one
 // for the accuracy check, so scoring methods never holds up the sliders.
 import {
-  VTA_METHODS, axonBoundary, boundaryScalar, compareVta, equivRadius, leadKey, makeContext, methodScalar, surfaceMesh, vtaVolume,
+  VTA_METHODS, axonBoundary, boundaryScalar, compareVta, equivRadius, initVta, leadKey, makeContext, methodScalar, surfaceMesh, vtaVolume,
 } from "./vta_engine.js";
 
+const ready = initVta();
 const contexts = new Map();
 function contextFor(spec) {
   const key = leadKey(spec);
   let ctx = contexts.get(key);
   if (!ctx) {
     ctx = makeContext(spec);
-    if (contexts.size > 2) contexts.delete(contexts.keys().next().value);
+    if (contexts.size > 2) {
+      const [oldest, old] = contexts.entries().next().value;
+      old.free();
+      contexts.delete(oldest);
+    }
     contexts.set(key, ctx);
   }
   return ctx;
@@ -36,8 +41,9 @@ function compare({ spec, stim }, onProgress) {
   return { rows, refVolume: own.volume, refRadius, clipped: own.clipped, mesh: surfaceMesh(ctx.box, ref) };
 }
 
-self.onmessage = ({ data }) => {
+self.onmessage = async ({ data }) => {
   try {
+    await ready;
     if (data.type === "estimate") {
       const r = estimate(data);
       self.postMessage({ id: data.id, ok: true, result: r }, [r.scalar.buffer, r.mesh.positions.buffer, r.mesh.indices.buffer]);

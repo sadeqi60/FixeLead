@@ -6,7 +6,7 @@
 
 [![Default Atlas](https://img.shields.io/badge/Default-FOCUS_100_μm_Atlas-0021A5?style=for-the-badge)](https://doi.org/10.1016/j.neuron.2026.11.003)
 [![Library](https://img.shields.io/badge/82_MNI152_Atlases-On--Demand_Lazy_Load-FA4616?style=for-the-badge)](#universal-82-atlas-library)
-[![WebGPU](https://img.shields.io/badge/Built--in_SynthMorph_v3-WebGPU_FP16-0d9488?style=for-the-badge)](#end-to-end-client-side-pipeline)
+[![SynthMorph](https://img.shields.io/badge/Built--in_SynthMorph_v3-in_browser-0d9488?style=for-the-badge)](#end-to-end-client-side-pipeline)
 [![marimo](https://img.shields.io/badge/marimo-anywidget-1e293b?style=for-the-badge)](fixel_dbs_notebook.py)
 
 *Default: 100 μm FOCUS Human Subcortex Atlas (Friedrich et al., Neuron 2027) · Universal Lazy-Loaded Library of 82 MNI152 Atlases (Lead-DBS + SUIT + Nettekoven 2024 + MDTB + Buckner) · 100% Client-Side, Zero PHI Upload*
@@ -31,7 +31,7 @@
 ## End-to-End Client-Side Pipeline
 
 1. **Native NIfTI-1 (`.nii` / `.nii.gz`) Loader** + 1-Click Post-op CT & Post-op MRI Demos.
-2. **6-DOF Rigid Co-Registration** (CT/MRI → Pre-op MRI) + **Built-in WebGPU SynthMorph v3 FP16** (`fixel_dbs_app/models/synthmorph_fp16.onnx`, 50.7 MB) or Fast 12-DOF Subcortical Normalization.
+2. **6-DOF Rigid Co-Registration** (CT/MRI → Pre-op MRI) + **Built-in SynthMorph v3 FP16** (`fixel_dbs_app/models/synthmorph_fp16.onnx`, 50.7 MB) or Fast 12-DOF Subcortical Normalization.
 3. **Mini-WarpDrive** local Gaussian refinement + **Automatic 3D DBS Lead Fit** (CT HU & Post-op MRI dark void).
 4. **Directional Lead Orientation (`Orient` tab):** CT DiODe v2 (Streak FFT + COM), CT COM, Dual-Plane X-Ray/Fluoro (AP + Lateral), and Manual, with live perpendicular CT marker slice, 72-bin polar radar, and 3D gold C-marker band.
 5. **Publication Exports:** Atlas SVG, Data CSV, Multi-Page PDF Report (with glassy 3D annotations), JSON, and ZIP of All.

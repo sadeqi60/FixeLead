@@ -897,7 +897,9 @@ export function createQCInspector({
     const primaryErr = tre3d != null ? tre3d : meanDev;
 
     // QC Status badge (highlighting clinical < 0.50 mm sub-millimetre target)
-    let statusCls = "qc-badge-pass", statusTxt = "Pass, under 0.5 mm";
+    // Without a known answer this is only the offset left between the images, so it can't be called a pass
+    const known = tre3d == null || activeRes.tre.exactGroundTruth;
+    let statusCls = "qc-badge-pass", statusTxt = known ? "Pass, under 0.5 mm" : "Shift under 0.5 mm";
     if (!validArr.length && tre3d == null) {
       statusCls = "qc-badge-warn"; statusTxt = "No data";
     } else if (primaryErr > 2.5) {
@@ -905,7 +907,7 @@ export function createQCInspector({
     } else if (primaryErr > 1.5) {
       statusCls = "qc-badge-warn"; statusTxt = "Review, moderate shift";
     } else if (primaryErr > 0.5) {
-      statusCls = "qc-badge-pass"; statusTxt = "Pass, under 1.5 mm";
+      statusCls = "qc-badge-pass"; statusTxt = known ? "Pass, under 1.5 mm" : "Shift under 1.5 mm";
     }
 
     const fmtMatPose = (mat, p) => {
@@ -928,7 +930,7 @@ export function createQCInspector({
       const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
         <div class="qc-stat"><span class="qc-stat-k">Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">3D error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">${known ? "3D error" : "Residual shift"}</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">2D slice shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Alignment score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">NMI, before and after</span><span class="qc-stat-v">${nmiStr}</span></div>
@@ -942,7 +944,7 @@ export function createQCInspector({
       const errDisp = tre3d != null ? `${tre3d.toFixed(2)} mm` : (validArr.length ? `${meanDev.toFixed(2)} mm` : "—");
       els.scorecard.innerHTML = `
         <div class="qc-stat"><span class="qc-stat-k">Status</span><span class="qc-badge ${statusCls}">${statusTxt}</span></div>
-        <div class="qc-stat"><span class="qc-stat-k">3D error</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
+        <div class="qc-stat"><span class="qc-stat-k">${known ? "3D error" : "Residual shift"}</span><span class="qc-stat-v ${primaryErr <= 0.5 ? "good" : primaryErr <= 1.5 ? "good" : primaryErr <= 2.5 ? "mid" : "bad"}">${errDisp}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">2D slice shift</span><span class="qc-stat-v">${validArr.length ? `${meanDev.toFixed(2)} mm` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">Alignment score</span><span class="qc-stat-v">${validArr.length ? `${avgOverlap.toFixed(0)}%` : "—"}</span></div>
         <div class="qc-stat"><span class="qc-stat-k">NMI, before and after</span><span class="qc-stat-v">${nmiStr}</span></div>

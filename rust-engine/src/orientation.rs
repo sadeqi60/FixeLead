@@ -8,7 +8,7 @@
 //!   3. `diode_v3_rust`: Multi-slice 3D Radon/Sinogram + Auto-Axial Peak Search + Huber Robust Streak Rejection
 //!   4. `diode_v2` & `com`: Fast Rust-accelerated implementations of standard CT DiODe v2 and CT COM
 
-use crate::volume::{mat4_invert, transform_pt, MemoryOrder, Volume, WarpField};
+use crate::volume::{mat4_mul, mat4_invert, transform_pt, MemoryOrder, Volume, WarpField};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WarpNudge {
@@ -45,6 +45,10 @@ pub struct OrientationResult {
     pub model_r2: f64,
     pub is_extended_hu: bool,
     pub is_dual_marker: bool,
+    /// Angle between the rotations read from the two SenSight markers separately (0 for a single marker).
+    pub marker_disagreement_deg: f64,
+    /// Probability of the chosen marker layout (one marker or two), from the length of the bright marker band.
+    pub layout_prob: f64,
 }
 
 /// Exact match to Three.js Quaternion.setFromUnitVectors((0,1,0), dir) so rotDeg=0 aligns with Segment A (u0).
@@ -90,7 +94,7 @@ pub fn wrap_deg_180(deg: f64) -> f64 {
 }
 
 #[inline]
-fn map_mni_to_ct_world(
+pub(crate) fn map_mni_to_ct_world(
     mni_to_ct: &[f64; 16],
     warp_field: Option<&WarpField>,
     nudge: Option<&WarpNudge>,
@@ -118,6 +122,63 @@ fn map_mni_to_ct_world(
         }
     }
     transform_pt(mni_to_ct, wx, wy, wz)
+}
+
+/// Volume resampled onto an MNI grid given by its axis coordinates, with `lo`..`hi` mapped to 0..255. The warp and the
+/// voxel position are linear along each z row, so most of the work is shared by the row.
+pub fn resample_u8(
+    vol: &Volume,
+    m: &[f64; 16],
+    warp: Option<&WarpField>,
+    nudge: Option<&WarpNudge>,
+    grid: &[Vec<f64>; 3],
+    lo: f32,
+    hi: f32,
+) -> Vec<u8> {
+    let scale = 255.0 / (hi - lo).max(1e-5);
+    let vm = mat4_mul(&vol.inv_affine, m);
+    let nudge = nudge.filter(|n| n.dx.abs() > 0.01 || n.dy.abs() > 0.01 || n.dz.abs() > 0.01);
+    // Warp cell and fraction of a coordinate, or None outside the warp grid
+    let cell = |w: &WarpField, axis: usize, c: f64| {
+        let f = (c - w.center[axis]) / w.spacing + (w.n as f64 - 1.0) * 0.5;
+        (f > 0.0 && f < (w.n - 1) as f64).then(|| (f as usize, (f - f.floor()) as f32))
+    };
+    let z_cells: Vec<_> = grid[2].iter().map(|&z| warp.and_then(|w| cell(w, 2, z))).collect();
+    let mut column = vec![[0.0f32; 3]; warp.map_or(0, |w| w.n)];
+    let mut out = Vec::with_capacity(grid.iter().map(Vec::len).product());
+    for &x in &grid[0] {
+        for &y in &grid[1] {
+            let xy = warp.and_then(|w| Some((w, cell(w, 0, x)?, cell(w, 1, y)?)));
+            if let Some((w, (ix, tx), (iy, ty))) = xy {
+                let n = w.n;
+                let i = (ix * n + iy) * n;
+                for (k, c) in column.iter_mut().enumerate() {
+                    for (v, d) in c.iter_mut().zip([&w.dx, &w.dy, &w.dz]) {
+                        let near = d[i + k] * (1.0 - ty) + d[i + n + k] * ty;
+                        let far = d[i + n * n + k] * (1.0 - ty) + d[i + n * n + n + k] * ty;
+                        *v = near * (1.0 - tx) + far * tx;
+                    }
+                }
+            }
+            for (&z, z_cell) in grid[2].iter().zip(&z_cells) {
+                let mut p = [x, y, z];
+                if let (Some(_), Some((iz, tz))) = (xy, z_cell) {
+                    for k in 0..3 {
+                        p[k] += (column[*iz][k] * (1.0 - tz) + column[iz + 1][k] * tz) as f64;
+                    }
+                }
+                if let Some(n) = nudge {
+                    let d2 = (p[0] - n.cx).powi(2) + (p[1] - n.cy).powi(2) + (p[2] - n.cz).powi(2);
+                    let w = (-d2 / (2.0 * n.sigma.max(4.0).powi(2))).exp();
+                    p = [p[0] - n.dx * w, p[1] - n.dy * w, p[2] - n.dz * w];
+                }
+                let v = transform_pt(&vm, p[0], p[1], p[2]);
+                // The cast saturates, so this rounds and clamps to 0..255
+                out.push(((vol.sample_voxel(v[0], v[1], v[2]) - lo) * scale + 0.5) as u8);
+            }
+        }
+    }
+    out
 }
 
 #[inline]
@@ -220,71 +281,39 @@ pub fn blur_aniso_3d(
     let kx = make_kernel(sig_x);
     let ky = make_kernel(sig_y);
     let kz = make_kernel(sig_z);
-    let rx = kx.len() / 2;
-    let ry = ky.len() / 2;
-    let rz = kz.len() / 2;
     let nyz = ny * nz;
+    // Each pass adds whole rows at a time, which the compiler turns into SIMD
+    let add = |to: &mut [f32], from: &[f32], w: f32| to.iter_mut().zip(from).for_each(|(t, f)| *t += f * w);
+    let clamped = |i: usize, k: usize, kernel: &[f32], n: usize| (i + k).saturating_sub(kernel.len() / 2).min(n - 1);
 
     // Pass 1: Z
     let mut tmp1 = vec![0.0f32; nx * nyz];
-    if rz == 0 {
-        tmp1.copy_from_slice(src);
-    } else {
-        for ix in 0..nx {
-            for iy in 0..ny {
-                let row = ix * nyz + iy * nz;
-                for iz in 0..nz {
-                    let mut acc = 0.0f32;
-                    for (ki, &kw) in kz.iter().enumerate() {
-                        let zz = (iz as isize + ki as isize - rz as isize).clamp(0, nz as isize - 1)
-                            as usize;
-                        acc += src[row + zz] * kw;
-                    }
-                    tmp1[row + iz] = acc;
-                }
-            }
+    let rz = kz.len() / 2;
+    let mut padded = vec![0.0f32; nz + 2 * rz];
+    for (row, out) in src.chunks_exact(nz).zip(tmp1.chunks_exact_mut(nz)) {
+        padded[..rz].fill(row[0]);
+        padded[rz..rz + nz].copy_from_slice(row);
+        padded[rz + nz..].fill(row[nz - 1]);
+        for (k, &w) in kz.iter().enumerate() {
+            add(out, &padded[k..k + nz], w);
         }
     }
 
     // Pass 2: Y
     let mut tmp2 = vec![0.0f32; nx * nyz];
-    if ry == 0 {
-        tmp2.copy_from_slice(&tmp1);
-    } else {
-        for ix in 0..nx {
-            let plane = ix * nyz;
-            for iy in 0..ny {
-                for iz in 0..nz {
-                    let mut acc = 0.0f32;
-                    for (ki, &kw) in ky.iter().enumerate() {
-                        let yy = (iy as isize + ki as isize - ry as isize).clamp(0, ny as isize - 1)
-                            as usize;
-                        acc += tmp1[plane + yy * nz + iz] * kw;
-                    }
-                    tmp2[plane + iy * nz + iz] = acc;
-                }
+    for (plane, out) in tmp1.chunks_exact(nyz).zip(tmp2.chunks_exact_mut(nyz)) {
+        for (iy, row) in out.chunks_exact_mut(nz).enumerate() {
+            for (k, &w) in ky.iter().enumerate() {
+                add(row, &plane[clamped(iy, k, &ky, ny) * nz..][..nz], w);
             }
         }
     }
 
     // Pass 3: X
     let mut out = vec![0.0f32; nx * nyz];
-    if rx == 0 {
-        out.copy_from_slice(&tmp2);
-    } else {
-        for ix in 0..nx {
-            for iy in 0..ny {
-                let yz = iy * nz;
-                for iz in 0..nz {
-                    let mut acc = 0.0f32;
-                    for (ki, &kw) in kx.iter().enumerate() {
-                        let xx = (ix as isize + ki as isize - rx as isize).clamp(0, nx as isize - 1)
-                            as usize;
-                        acc += tmp2[xx * nyz + yz + iz] * kw;
-                    }
-                    out[ix * nyz + yz + iz] = acc;
-                }
-            }
+    for (ix, plane) in out.chunks_exact_mut(nyz).enumerate() {
+        for (k, &w) in kx.iter().enumerate() {
+            add(plane, &tmp2[clamped(ix, k, &kx, nx) * nyz..][..nyz], w);
         }
     }
     out
@@ -753,6 +782,8 @@ pub fn estimate_lead_orientation_ct_ex_rust(
         model_r2: 0.0,
         is_extended_hu: is_ext_slice,
         is_dual_marker: false,
+        marker_disagreement_deg: 0.0,
+        layout_prob: 1.0,
     }
 }
 
@@ -2131,21 +2162,25 @@ fn estimate_gantry_forward_bayesian(
         best.unwrap()
     };
 
+    // One marker or two? The band of bright metal above the contacts is the strongest evidence: about 3 mm long for
+    // a single C-/B-marker, about 5 mm for the two stacked SenSight markers. Fit quality barely separates the two
+    // layouts (R^2 differs by under 0.02 either way, and flips when the tip moves by 0.3 mm), so it only nudges the
+    // decision. When the layouts would give different rotations, the doubt is carried into the confidence below.
+    let mut layout_prob = 1.0f64;
+    let mut layout_gap_deg = 0.0f64;
     let chosen_3d = if lead_type_id == 2 {
         fit_best_shift(true, dual_center_s)
     } else if eval_dual {
         let f_dual = fit_best_shift(true, dual_center_s);
         let f_sing = fit_best_shift(false, single_center_s);
-        let r2_margin = if lead_type_id == 1 {
-            if envelope_span_mm >= 4.35 { 0.004 } else { 0.016 }
-        } else {
-            0.005
-        };
-        if f_dual.r2_best > f_sing.r2_best + r2_margin && f_dual.snr_gamma >= f_sing.snr_gamma * 0.85 {
-            f_dual
-        } else {
-            f_sing
-        }
+        let model_prior = if lead_type_id == 1 { -1.0 } else { 0.0 };
+        let log_odds = (envelope_span_mm - 4.0) / 0.15
+            + 100.0 * (f_dual.r2_best - f_sing.r2_best).clamp(-0.03, 0.03)
+            + model_prior;
+        let p_dual = 1.0 / (1.0 + (-log_odds).exp());
+        layout_gap_deg = wrap_deg_180(f_dual.best_phi_deg - f_sing.best_phi_deg).abs();
+        layout_prob = p_dual.max(1.0 - p_dual);
+        if p_dual >= 0.5 { f_dual } else { f_sing }
     } else {
         fit_best_shift(false, single_center_s)
     };
@@ -2337,6 +2372,7 @@ fn estimate_gantry_forward_bayesian(
     let mut far_streak_agg = [0.0f64; 72];
     let mut radar_prof = [0.0f64; 72];
 
+    let mut marker_disagreement_deg = 0.0f64;
     if is_dual_marker {
         // Proximal 1a (0 deg) + Distal 1b (+120 deg -> unrotate by -120 deg!)
         let rot_m120 = (-120.0f64).to_radians();
@@ -2384,6 +2420,10 @@ fn estimate_gantry_forward_bayesian(
             dfu += fu / 3.0;
             dfv += fv / 3.0;
         }
+        // The two markers are two readings of the same rotation, so their disagreement measures the error directly.
+        let prox_deg = pv.atan2(pu).to_degrees();
+        let dist_deg = dv.atan2(du).to_degrees() - 120.0;
+        marker_disagreement_deg = wrap_deg_180(prox_deg - dist_deg).abs();
         // Coherently add Proximal (1a) + unrotated Distal (1b * exp(-i*120 deg))
         z_near_u = 0.58 * pu + 0.42 * (du * cm - dv * sm);
         z_near_v = 0.58 * pv + 0.42 * (du * sm + dv * cm);
@@ -2643,13 +2683,14 @@ fn estimate_gantry_forward_bayesian(
         + (1.75 + 0.45 * sat_extra) * (s_z / 0.80) * tilt_term
         + 1.6 * ((s_xy / 0.50) - 1.0).max(0.0)
         + nyquist_alias_deg;
+    let sigma_sys_deg = sigma_sys_deg.hypot(0.5 * marker_disagreement_deg);
 
     let mut post_cal = [0.0f64; 360];
     let inv2sys2 = 1.0 / (2.0 * sigma_sys_deg * sigma_sys_deg);
     let mut cal_sum = 0.0;
     for i in 0..360 {
         let mut acc = 0.0;
-        for d in -45isize..=45isize {
+        for d in -179isize..=180isize {
             let j = ((i as isize + d).rem_euclid(360)) as usize;
             let w = (-(d as f64 * d as f64) * inv2sys2).exp();
             acc += post_stat[j] * w;
@@ -2682,6 +2723,16 @@ fn estimate_gantry_forward_bayesian(
         let rad = ang_deg.to_radians();
         res_cos += p * rad.cos();
         res_sin += p * rad.sin();
+    }
+    if layout_gap_deg > 20.0 {
+        // The rejected marker layout points elsewhere: only `layout_prob` of the belief supports this angle.
+        p_sector20 *= layout_prob;
+        let keep = layout_prob + (1.0 - layout_prob) * layout_gap_deg.to_radians().cos();
+        if layout_gap_deg > 90.0 {
+            p_hemi90 *= layout_prob;
+        }
+        res_cos *= keep.max(0.0);
+        res_sin *= keep.max(0.0);
     }
     let r_bar = res_cos.hypot(res_sin).clamp(1e-6, 0.99995);
     let circ_std_deg = ((-2.0 * r_bar.ln()).max(0.0).sqrt().to_degrees() * 10.0).round() / 10.0;
@@ -2745,5 +2796,7 @@ fn estimate_gantry_forward_bayesian(
         model_r2: (chosen_3d.r2_best * 1000.0).round() / 1000.0,
         is_extended_hu,
         is_dual_marker,
+        marker_disagreement_deg: (marker_disagreement_deg * 10.0).round() / 10.0,
+        layout_prob,
     }
 }

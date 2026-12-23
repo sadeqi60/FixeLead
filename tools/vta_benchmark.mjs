@@ -4,10 +4,14 @@
 //   node tools/vta_benchmark.mjs               compare every method with the axon model and write
 //                                              fixel_dbs_app/cache/vta_benchmark.json
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import * as E from "../fixel_dbs_app/static/vta_engine.js";
+
+// Let the browser loader read the engine from disk under Node.
+globalThis.fetch = async (url) => new Response(readFileSync(fileURLToPath(String(url).split("?")[0])));
+await E.initVta();
 
 const RINGS = ["ring", "ring", "ring", "ring"], DIR = ["ring", "seg", "seg", "ring"];
 const SPECS = {
@@ -24,24 +28,22 @@ const median = (a) => {
 
 /** Outermost firing radius beside contact C1 of a 3389, with the field and curvature found there. */
 function boundaryProbe(field, axon, mA, pwUs) {
-  const phi = E.composePotential(field, { cathodes: ["C1"], mA }), S = E.makeSampler(field);
-  const half = axon.geo.L * 5e-4, ve = new Float64Array(axon.nComp), y = 2.75;
-  const fires = (r) => {
-    for (let i = 0; i < ve.length; i++) ve[i] = S(phi, r, y, (i - 20) * half);
-    return axon.fires(ve, pwUs);
-  };
-  let r = 10;
-  while (r > 0.8 && !fires(r)) r -= 0.1;
-  let lo = r, hi = r + 0.1;
-  while (hi - lo > 0.005) { const c = 0.5 * (lo + hi); if (fires(c)) lo = c; else hi = c; }
-  r = lo;
-  const e = 0.05, h = 0.4; // h matches the step used by unitMap
-  let af = 0;
-  for (let i = -9; i <= 9; i++) {
-    const v = (S(phi, r, y, (i - 1) * h) - 2 * S(phi, r, y, i * h) + S(phi, r, y, (i + 1) * h)) / (h * h);
-    if (v > af) af = v;
-  }
-  return { r, E: Math.abs(S(phi, r + e, y, 0) - S(phi, r - e, y, 0)) / (2 * e), af };
+  return E.withPotential(field, { cathodes: ["C1"], mA }, (phi) => {
+    const half = axon.geo.L * 5e-4, y = 2.75;
+    const along = (r, n, step) => E.samplePotential(field, phi, Float64Array.from({ length: 3 * n }, (_, i) => [r, y, ((i / 3 | 0) - (n - 1) / 2) * step][i % 3]));
+    const fires = (r) => axon.fires(along(r, axon.nComp, half), pwUs);
+    let r = 10;
+    while (r > 0.8 && !fires(r)) r -= 0.1;
+    let lo = r, hi = r + 0.1;
+    while (hi - lo > 0.005) { const c = 0.5 * (lo + hi); if (fires(c)) lo = c; else hi = c; }
+    r = lo;
+    const e = 0.05, h = 0.4; // h matches the step used by unitMap
+    const v = along(r, 21, h);
+    let af = 0;
+    for (let i = 1; i < 20; i++) af = Math.max(af, (v[i - 1] - 2 * v[i] + v[i + 1]) / (h * h));
+    const [a, b] = E.samplePotential(field, phi, Float64Array.of(r + e, y, 0, r - e, y, 0));
+    return { r, E: Math.abs(a - b) / (2 * e), af };
+  });
 }
 
 const AMPS9 = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]; // volts in the paper, whose model is 1 kohm, so also mA

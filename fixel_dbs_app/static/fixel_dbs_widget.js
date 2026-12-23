@@ -26,7 +26,7 @@ import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overl
 import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=3";
 import { initVta, overlapHits, placeShape, shapeContains, storePoints } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
-import { LAYERS, buildNative, createNativeScene, nativeLead } from "./native_view.js?v=2";
+import { LAYERS, buildNative, createNativeScene, nativeLead } from "./native_view.js?v=3";
 
 const DEFAULT_LEAD = "Medtronic SenSight B33005 (1-3-3-1)";
 
@@ -317,6 +317,7 @@ function render({ model, el }) {
   let mriContrast = { brightness: 1.0, contrast: 1.35 };
   let atlasOpacity = 0.52;
   let contactsView = false; // close-up of the contacts, with the anatomy around them faded
+  const closeLook = { brain: 0.04, atlas: 0.16 }; // opacities in the contacts view, apart from the ones above
   let viewMode = "atlas"; // "atlas" | "native" | "compare"
   let tractsMode = "activated";
   let overlapView = defaultOverlapView(); // show only the ROIs and tracts the VTA reaches
@@ -405,7 +406,13 @@ function render({ model, el }) {
             <span class="fdbs-hud-sep"></span>
             <button class="fdbs-hud-chip" id="fdbs-contacts-view" title="Zoom in on the lead contacts and fade what is in front of them">Contacts</button>
           </div>
-          <div class="fdbs-native-panel" id="fdbs-native-panel"></div>
+          <div class="fdbs-native-dock" id="fdbs-native-dock">
+            <button class="fdbs-pill-trigger" id="fdbs-native-trigger" title="Hover or click to show the native space layers">Native space</button>
+            <div class="fdbs-native-panel">
+              <div class="fdbs-native-head"><span>Native space</span><button class="fdbs-btn fdbs-btn-sm" id="fdbs-native-pin">Pin</button></div>
+              <div class="fdbs-native-body" id="fdbs-native-panel"></div>
+            </div>
+          </div>
           <span class="fdbs-space-tag" id="fdbs-tag-native">Native</span>
           <span class="fdbs-space-tag" id="fdbs-tag-atlas">Atlas (MNI)</span>
 
@@ -1812,7 +1819,6 @@ function render({ model, el }) {
       if (lead.enabled) drawLead(leadsGroup, lead, i, { pick: interactiveLeadMeshes, labelSide: contactLabelSide(lead) });
     });
     rebuildVtaMeshes();
-    refreshNativeLeads();
   }
 
   /** Which way a lead's contact labels go on screen in the contacts view: away from the other lead. 0 for no labels. */
@@ -1857,13 +1863,63 @@ function render({ model, el }) {
     root.querySelector("#fdbs-contacts-view").classList.toggle("active", on);
     if (frame) frameContacts();
     nativeScene.setCloseUp(on);
-    if (brainShellMat) brainShellMat.opacity = on ? Math.min(0.04, brainOpacity) : brainOpacity;
+    if (on && brainOpacity <= 0.005) closeLook.brain = 0; // stays hidden when it was hidden
     rebuildLeads3D();
-    refreshNativeAtlas();
+  }
+
+  // Brain and atlas opacity are shared by the atlas view, the native view, the Controls panel and the native menu.
+  const lookBrain = () => (contactsView ? closeLook.brain : brainOpacity);
+  const lookAtlas = () => (contactsView ? closeLook.atlas : atlasOpacity);
+  function setLook({ brain, atlas }) {
+    if (brain != null) { if (contactsView) closeLook.brain = brain; else brainOpacity = brain; }
+    if (atlas != null) { if (contactsView) closeLook.atlas = atlas; else atlasOpacity = atlas; }
+    applyLook();
+  }
+
+  /** Shows the current opacities in both 3D scenes and in every control that sets them. */
+  function applyLook() {
+    const brain = lookBrain(), atlas = lookAtlas();
+    if (brainShellMesh) {
+      brainShellMat.opacity = brain;
+      brainShellMesh.visible = brain > 0.005;
+    }
+    root.querySelector("#fdbs-brain-toggle").classList.toggle("active", brain > 0.005);
+    const inAtlas = vtaFocused() && !contactsView ? Math.min(0.14, atlas) : atlas;
+    for (const en of structEntries) en.mat.opacity = inAtlas;
+    nativeScene.setLayer("brain", { on: brain > 0.005, opacity: brain });
+    nativeScene.setAtlasOpacity(atlas);
+
+    const put = (id, value, text) => {
+      const input = root.querySelector(id[0]), out = root.querySelector(id[1]);
+      if (input && Math.abs(input.value - value) > 1e-6) input.value = value;
+      if (out) out.textContent = text;
+    };
+    put(["#s-brain", "#v-brain"], brain, brain.toFixed(2));
+    put(["#s-op", "#v-op"], atlas, `${Math.round(atlas * 100)}%`);
+    nativePanel.querySelectorAll("[data-layer]").forEach((el) => { el.checked = el.dataset.layer === "atlas" ? showMappedAtlas : nativeScene.layer(el.dataset.layer).on; });
+    nativePanel.querySelectorAll("[data-opacity]").forEach((el) => {
+      const v = el.dataset.opacity === "atlas" ? atlas : nativeScene.layer(el.dataset.opacity).opacity;
+      if (Math.abs(el.value - v) > 1e-6) el.value = v;
+    });
+  }
+
+  /** A change made in the native menu. Moving a slider also turns its layer on. */
+  function changeLayer(id, { on, opacity }) {
+    if (id === "atlas") {
+      const show = on ?? true;
+      if (show !== showMappedAtlas) { showMappedAtlas = show; refreshNativeAtlas(); }
+      setLook({ atlas: opacity });
+    } else if (id === "brain") {
+      setLook({ brain: opacity ?? (on ? (contactsView ? 0.04 : 0.14) : 0) });
+    } else {
+      nativeScene.setLayer(id, opacity == null ? { on } : { on: true, opacity });
+      applyLook();
+    }
   }
 
   let native = null, nativeJob = null, nativeError = "", nativeProgress = null;
-  let nativeLeads = [], nativeShift = {}, showMappedAtlas = true, nativePanelOpen = true;
+  let nativeLeads = [], nativeShift = {}, showMappedAtlas = true;
+  let nativeFitOf = null, nativeNudge = "", nudgeTimer = null;
   const nativeScene = createNativeScene(THREE, {
     disposeGroup,
     drawLead: (group, lead, i) => {
@@ -1885,6 +1941,7 @@ function render({ model, el }) {
 
   function refreshNativeLeads() {
     if (!native || viewMode === "atlas") return;
+    if (nativeFitOf !== patient.leadRes) { native.fit = native.refit(); nativeFitOf = patient.leadRes; } // the leads were fitted again
     nativeLeads = leads.map((l) => (l.enabled ? nativeLead(l, native, patient.leadRes, leadAxes) : null));
     // How far each contact drawn in atlas space lands from its true place
     nativeShift = {};
@@ -1895,24 +1952,61 @@ function render({ model, el }) {
       nativeShift[l.id] = b.map((c, k) => Math.hypot(...c.center.map((v, d) => v - moved[3 * k + d])));
     });
     nativeScene.setLeads(nativeLeads);
+    const table = nativePanel.querySelector("#fdbs-native-shift");
+    if (table) table.innerHTML = shiftTable();
+  }
+
+  const inMm = (v) => `${v.toFixed(1)} mm`;
+  function shiftTable() {
+    const rows = leads.filter((l) => nativeShift[l.id]).map((l) => {
+      const v = nativeShift[l.id];
+      return `<tr><td>${l.label}</td><td>${inMm(v[0])}</td><td>${inMm(v[v.length - 1])}</td></tr>`;
+    }).join("");
+    return rows && `<table><tr><th>Contacts drawn in atlas space are off by</th><th>lowest</th><th>top</th></tr>${rows}</table>`;
+  }
+
+  function agreementTable() {
+    const rows = (native.agreement || []).filter((r, i) => [7, 8, 9, 10, 13, 5].includes(i) && Number.isFinite(r.offsetMm));
+    return rows.length ? `<table><tr><th>Atlas mapping against this MRI</th><th>offset</th><th>overlap</th></tr>
+      ${rows.map((r) => `<tr><td>${r.name}</td><td>${inMm(r.offsetMm)}</td><td>${Math.round(100 * r.dice)}%</td></tr>`).join("")}</table>` : "";
+  }
+
+  /** Follows changes to the scans, their alignment and the Mini-WarpDrive shift. */
+  function followPatient() {
+    if (viewMode === "atlas" || !native) return;
+    if (native.stale()) { ensureNative(); return; }
+    const nudge = JSON.stringify(patient.warpNudge);
+    if (nudge === nativeNudge) return;
+    nativeNudge = nudge;
+    refreshNativeAtlas();
+    clearTimeout(nudgeTimer);
+    nudgeTimer = setTimeout(async () => {
+      const now = native, rows = await now?.checkMapping();
+      if (!rows || native !== now || nudge !== nativeNudge) return;
+      native.agreement = rows;
+      const table = nativePanel.querySelector("#fdbs-native-agreement");
+      if (table) table.innerHTML = agreementTable();
+    }, 300);
   }
 
   function refreshNativeAtlas() {
     if (!native || viewMode === "atlas") return;
+    const nudge = JSON.stringify(patient.warpNudge);
     const shown = showMappedAtlas ? structEntries.filter((e) => e.mesh.visible) : [];
     nativeScene.setAtlas(shown.map((e) => {
-      if (e.nativeOf !== native) {
+      if (e.nativeOf !== native || e.nativeNudge !== nudge) {
         e.nativePos = native.toScene(e.mesh.geometry.attributes.position.array);
         e.nativeOf = native;
+        e.nativeNudge = nudge;
       }
       return { positions: e.nativePos, indices: e.mesh.geometry.index.array, color: e.meta.color };
-    }), contactsView ? 0.2 : 0.45);
+    }), lookAtlas());
   }
 
+  /** Rebuilds the menu's content. Changes of value only go through `applyLook`, so a slider in use is never replaced. */
   function renderNativePanel() {
-    nativePanel.classList.toggle("open", viewMode !== "atlas");
+    nativeTrigger.textContent = nativeJob ? `Native space ${Math.round(100 * (nativeProgress?.p || 0))}%` : "Native space";
     if (viewMode === "atlas") return;
-    const mm = (v) => `${v.toFixed(1)} mm`;
     const open = nativePanel.querySelector("details")?.open;
     let body = "";
     if (nativeJob) {
@@ -1921,37 +2015,50 @@ function render({ model, el }) {
     } else if (nativeError) {
       body = `<div class="fdbs-note">${nativeError}</div>`;
     } else if (native) {
-      const layers = LAYERS.filter((l) => nativeScene.has(l.id)).reverse();
-      const shiftRows = leads.filter((l) => nativeShift[l.id]).map((l, i) => {
-        const v = nativeShift[l.id];
-        return `<tr><td>${l.label}</td><td>${mm(v[0])}</td><td>${mm(v[v.length - 1])}</td></tr>`;
-      }).join("");
-      const deep = (native.agreement || []).filter((r, i) => [7, 8, 9, 10, 13, 5].includes(i) && Number.isFinite(r.offsetMm));
+      const rows = [...LAYERS.filter((l) => nativeScene.has(l.id)).reverse(), { id: "atlas", name: "Atlas nuclei" }];
       body = `
-        ${layers.map((l) => `<div class="fdbs-layer-row"><label><input type="checkbox" data-layer="${l.id}" ${nativeScene.state[l.id].on ? "checked" : ""}/>${l.name}</label>
-          <input type="range" min="0.03" max="1" step="0.01" data-opacity="${l.id}" value="${nativeScene.state[l.id].opacity}" aria-label="${l.name} opacity"/></div>`).join("")}
-        <div class="fdbs-layer-row"><label><input type="checkbox" id="fdbs-native-atlas" ${showMappedAtlas ? "checked" : ""}/>Atlas nuclei, fitted to this brain</label></div>
+        ${rows.map((l) => `<div class="fdbs-layer-row"><label><input type="checkbox" data-layer="${l.id}"/>${l.name}</label>
+          <input type="range" min="0.02" max="1" step="0.01" data-opacity="${l.id}" aria-label="${l.name} opacity"/></div>`).join("")}
         <details ${open ? "open" : ""}><summary>Accuracy</summary>
-          ${shiftRows ? `<table><tr><th>Contacts drawn in atlas space are off by</th><th>lowest</th><th>top</th></tr>${shiftRows}</table>` : ""}
-          ${deep.length ? `<table><tr><th>Atlas mapping against this MRI</th><th>offset</th><th>overlap</th></tr>
-            ${deep.map((r) => `<tr><td>${r.name}</td><td>${mm(r.offsetMm)}</td><td>${Math.round(100 * r.dice)}%</td></tr>`).join("")}</table>` : ""}
-          <div class="fdbs-note">Offset is the distance between the center brainchop finds on this MRI and the center the atlas mapping predicts, both sides together. A nearly perfect mapping (the demo case) still reads 0.3 to 1.9 mm and 75 to 90%. Brainchop does not label the STN or dentate nucleus, so those shapes come from the atlas. For research use.</div>
+          <div id="fdbs-native-shift">${shiftTable()}</div>
+          <div id="fdbs-native-agreement">${agreementTable()}</div>
+          <div class="fdbs-note">Offset is the distance between the center brainchop finds on this MRI and the center the atlas mapping predicts, both sides together. A nearly perfect mapping (the demo case) still reads 0.3 to 1.9 mm and 75 to 90%. Brainchop does not label the STN or dentate nucleus, so those shapes come from the atlas, fitted to this brain. For research use.</div>
           ${native.quality === "fast" ? `<button class="fdbs-btn" id="fdbs-native-full">Use the full model (about a minute)</button>` : ""}
         </details>`;
     }
-    nativePanel.innerHTML = `<button class="fdbs-native-title" aria-expanded="${nativePanelOpen}">Native space<svg class="fdbs-i" viewBox="0 0 24 24" aria-hidden="true"><path d="${nativePanelOpen ? "m18 15-6-6-6 6" : "m6 9 6 6 6-6"}"/></svg></button>${nativePanelOpen || !native || nativeJob ? body : ""}`;
-    nativePanel.querySelector(".fdbs-native-title").addEventListener("click", () => { nativePanelOpen = !nativePanelOpen; renderNativePanel(); });
-    nativePanel.querySelectorAll("[data-layer]").forEach((el) => el.addEventListener("change", () => {
-      nativeScene.state[el.dataset.layer].on = el.checked;
-      nativeScene.applyLayers();
-    }));
-    nativePanel.querySelectorAll("[data-opacity]").forEach((el) => el.addEventListener("input", () => {
-      nativeScene.state[el.dataset.opacity].opacity = parseFloat(el.value);
-      nativeScene.applyLayers();
-    }));
-    nativePanel.querySelector("#fdbs-native-atlas")?.addEventListener("change", (e) => { showMappedAtlas = e.target.checked; refreshNativeAtlas(); });
+    nativePanel.innerHTML = body;
+    nativePanel.querySelectorAll("[data-layer]").forEach((el) => el.addEventListener("change", () => changeLayer(el.dataset.layer, { on: el.checked })));
+    nativePanel.querySelectorAll("[data-opacity]").forEach((el) => el.addEventListener("input", () => changeLayer(el.dataset.opacity, { opacity: parseFloat(el.value) })));
     nativePanel.querySelector("#fdbs-native-full")?.addEventListener("click", () => ensureNative("full"));
+    applyLook();
   }
+
+  // The native menu opens and closes like the Controls panel: on hover, or pinned by a click
+  const nativeDock = root.querySelector("#fdbs-native-dock"), nativeTrigger = root.querySelector("#fdbs-native-trigger");
+  const nativePin = root.querySelector("#fdbs-native-pin");
+  let nativePinned = false, nativeCloseTimer = null, nativeDragging = false;
+  function closeNativeSoon() {
+    clearTimeout(nativeCloseTimer);
+    nativeCloseTimer = setTimeout(() => {
+      if (!nativePinned && !nativeDragging && !nativeDock.matches(":hover")) nativeDock.classList.remove("open");
+    }, 240);
+  }
+  function pinNative(on) {
+    nativePinned = on;
+    clearTimeout(nativeCloseTimer);
+    nativeDock.classList.toggle("open", on);
+    nativePin.textContent = on ? "Unpin" : "Pin";
+    nativePin.classList.toggle("active", on);
+  }
+  nativeDock.addEventListener("mouseenter", () => { clearTimeout(nativeCloseTimer); nativeDock.classList.add("open"); });
+  nativeDock.addEventListener("mouseleave", closeNativeSoon);
+  nativeDock.addEventListener("pointerdown", (e) => { e.stopPropagation(); nativeDragging = e.target.type === "range"; });
+  const endNativeDrag = () => { if (nativeDragging) { nativeDragging = false; closeNativeSoon(); } };
+  window.addEventListener("pointerup", endNativeDrag);
+  window.addEventListener("pointercancel", endNativeDrag);
+  // The menu can open between press and release; the click then lands on the dock itself
+  nativeDock.addEventListener("click", (e) => { if (e.target === nativeTrigger || e.target === nativeDock) pinNative(true); });
+  root.querySelector(".fdbs-native-head").addEventListener("click", () => pinNative(!nativePinned));
 
   /** Builds the native view for the current scans when it is missing or out of date. */
   async function ensureNative(quality = native?.quality || "fast") {
@@ -1959,6 +2066,7 @@ function render({ model, el }) {
     nativeError = "";
     if (!patient.mriVol || !patient.normRes) {
       nativeError = "Load the pre-op MRI and post-op scan, then run the full pipeline. The native view needs both.";
+      nativeDock.classList.add("open"); // so that the message is seen
       renderNativePanel();
       return;
     }
@@ -1971,6 +2079,7 @@ function render({ model, el }) {
         nativeProgress = { step, p };
         const el = nativePanel.querySelector("#fdbs-native-step");
         if (el) el.textContent = `${step} ${Math.round(100 * p)}%`;
+        nativeTrigger.textContent = `Native space ${Math.round(100 * p)}%`;
       },
     });
     nativeJob = job;
@@ -1979,6 +2088,8 @@ function render({ model, el }) {
       const built = await job;
       if (patient.mriVol !== mri) return; // cleared or replaced meanwhile
       native = Object.assign(built, { mri });
+      nativeFitOf = undefined;
+      nativeNudge = JSON.stringify(patient.warpNudge);
       nativeScene.setAnatomy(native.surfaces);
       if (viewMode !== "atlas") {
         refreshNativeLeads();
@@ -1988,6 +2099,7 @@ function render({ model, el }) {
     } catch (err) {
       console.error("[Fixelead] Native view", err);
       nativeError = `The native view could not be built: ${err.message}`;
+      nativeDock.classList.add("open");
     } finally {
       nativeJob = null;
       renderNativePanel();
@@ -2001,7 +2113,6 @@ function render({ model, el }) {
     viewport.dataset.space = mode;
     tooltip.style.display = "none";
     if (mode !== "atlas") detachGizmo();
-    nativePanelOpen = mode === "native"; // side by side needs the room
     onResize();
     renderNativePanel();
     if (mode === "atlas") return;
@@ -2012,6 +2123,7 @@ function render({ model, el }) {
   }
 
   function clearNative() {
+    pinNative(false);
     native = null; nativeError = ""; nativeLeads = []; nativeShift = {};
     nativeScene.clear();
     for (const e of structEntries) { e.nativePos = null; e.nativeOf = null; }
@@ -2136,7 +2248,7 @@ function render({ model, el }) {
   function rebuildVtaMeshes() {
     const focus = vtaFocused() || contactsView;
     tractsGroup.visible = !focus;
-    for (const en of structEntries) en.mat.opacity = focus ? Math.min(0.14, atlasOpacity) : atlasOpacity;
+    applyLook();
     for (const m of vtaGroup.children) { m.geometry.dispose(); m.material.dispose(); }
     vtaGroup.clear();
     for (const v of vtaShapes()) {
@@ -2158,6 +2270,7 @@ function render({ model, el }) {
       mesh.position.set(...lead.tip);
       vtaGroup.add(mesh);
     }
+    refreshNativeLeads();
   }
 
   /** Ask for any estimate that is out of date. One job runs at a time and only the newest settings are kept. */
@@ -2625,6 +2738,7 @@ function render({ model, el }) {
     syncContactAnnotationsToLeads();
     computeLocalizationAndConnectomics(syncToPython);
     updateMRISlices();
+    followPatient();
     if (qcInspector) qcInspector.refreshIfOpen();
     requestVta();
     scheduleVtaCheck();
@@ -4060,8 +4174,8 @@ function render({ model, el }) {
       optCard.className = "fdbs-card";
       optCard.innerHTML = `
         <div class="fdbs-card-title"><span>Atlas display</span><span class="fdbs-status-pill">${loadedAtlases.size} / ${atlasCatalog.length || 1} loaded</span></div>
-        <div class="fdbs-slider-row"><span>Brain shell</span><input type="range" id="s-brain" min="0" max="1" step="0.02" value="${brainOpacity}"/><span class="fdbs-val" id="v-brain">${brainOpacity.toFixed(2)}</span></div>
-        <div class="fdbs-slider-row"><span>Atlas opacity</span><input type="range" id="s-op" min="0.1" max="1.0" step="0.05" value="${atlasOpacity}"/><span class="fdbs-val" id="v-op">${Math.round(atlasOpacity * 100)}%</span></div>
+        <div class="fdbs-slider-row"><span>Brain shell</span><input type="range" id="s-brain" min="0" max="1" step="0.01" value="${lookBrain()}"/><span class="fdbs-val" id="v-brain">${lookBrain().toFixed(2)}</span></div>
+        <div class="fdbs-slider-row"><span>Atlas opacity</span><input type="range" id="s-op" min="0.02" max="1" step="0.01" value="${lookAtlas()}"/><span class="fdbs-val" id="v-op">${Math.round(lookAtlas() * 100)}%</span></div>
         <div class="fdbs-slider-row"><span>7T contrast</span><input type="range" id="s-con" min="0.5" max="2.5" step="0.1" value="${mriContrast.contrast}"/><span class="fdbs-val" id="v-con">${mriContrast.contrast.toFixed(1)}</span></div>
         <div class="fdbs-row" style="padding-top:2px;">
           <label class="fdbs-item-check"><input type="checkbox" id="h-lh" ${visibleHemi.lh ? "checked" : ""}/> Left</label>
@@ -4197,21 +4311,8 @@ function render({ model, el }) {
       listCard.querySelector("#fdbs-clear-all").addEventListener("click", () => {
         visibleStructCodes.clear(); applyVis(); renderList(listCard.querySelector("#fdbs-search").value);
       });
-      optCard.querySelector("#s-brain").addEventListener("input", (e) => {
-        brainOpacity = parseFloat(e.target.value);
-        optCard.querySelector("#v-brain").textContent = brainOpacity.toFixed(2);
-        if (brainShellMat && brainShellMesh) {
-          brainShellMat.opacity = brainOpacity;
-          brainShellMesh.visible = brainOpacity > 0.005;
-        }
-        const bBtn = root.querySelector("#fdbs-brain-toggle");
-        if (bBtn) bBtn.classList.toggle("active", brainOpacity > 0.005);
-      });
-      optCard.querySelector("#s-op").addEventListener("input", (e) => {
-        atlasOpacity = parseFloat(e.target.value);
-        optCard.querySelector("#v-op").textContent = `${Math.round(atlasOpacity * 100)}%`;
-        rebuildVtaMeshes(); // sets the atlas opacity for the current view
-      });
+      optCard.querySelector("#s-brain").addEventListener("input", (e) => setLook({ brain: parseFloat(e.target.value) }));
+      optCard.querySelector("#s-op").addEventListener("input", (e) => setLook({ atlas: parseFloat(e.target.value) }));
       optCard.querySelector("#s-con").addEventListener("input", (e) => {
         mriContrast.contrast = parseFloat(e.target.value);
         optCard.querySelector("#v-con").textContent = mriContrast.contrast.toFixed(1);
@@ -5466,13 +5567,7 @@ function render({ model, el }) {
 
   root.querySelector("#fdbs-brain-toggle").addEventListener("click", (e) => {
     e.stopPropagation();
-    brainOpacity = brainOpacity > 0.005 ? 0.0 : 0.14;
-    if (brainShellMat && brainShellMesh) {
-      brainShellMat.opacity = brainOpacity;
-      brainShellMesh.visible = brainOpacity > 0.005;
-    }
-    e.target.classList.toggle("active", brainOpacity > 0.005);
-    if (activeTab === "atlas") renderSidebar();
+    changeLayer("brain", { on: lookBrain() <= 0.005 });
   });
 
   root.querySelectorAll(".fdbs-tab").forEach((btn) => {
@@ -5798,11 +5893,6 @@ function render({ model, el }) {
         }
         if (typeof s.view.brainOpacity === "number") {
           brainOpacity = s.view.brainOpacity;
-          if (brainShellMesh && brainShellMat) {
-            brainShellMesh.visible = brainOpacity > 0.005;
-            brainShellMat.opacity = brainOpacity;
-            root.querySelector("#fdbs-brain-toggle").classList.toggle("active", brainShellMesh.visible);
-          }
         }
         if (s.view.slicePos) slicePos = { ...s.view.slicePos };
         if (s.view.mriContrast) mriContrast = { ...s.view.mriContrast };
@@ -6058,6 +6148,8 @@ function render({ model, el }) {
     vtaWorker?.stop();
     vtaCheckWorker?.stop();
     ro.disconnect();
+    window.removeEventListener("pointerup", endNativeDrag);
+    window.removeEventListener("pointercancel", endNativeDrag);
     renderer.dispose();
   };
 }

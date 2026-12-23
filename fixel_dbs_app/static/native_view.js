@@ -140,29 +140,32 @@ export async function buildNative(patient, mniRef, { quality = "fast", labels = 
 
   const [head] = await run(mri, D, [{ kind: "filled", threshold: mri.p2 + 0.12 * (mri.p98 - mri.p2), bounds: box, h: 2, sigma: 1.6 }]);
   surfaces.push({ layer: "head", color: LAYERS.find((l) => l.id === "head").parts[0].color, mesh: head });
-  let fit = null, sceneToPost = null, postWarp = null;
+  let refit = () => null;
   if (isCT) {
-    sceneToPost = mat4Mul(patient.mriToCtMat, D);
+    const sceneToPost = mat4Mul(patient.mriToCtMat, D);
     const [skull] = await run(patient.ctVol, sceneToPost, [{ kind: "bone", threshold: 300, bounds: box, h: 1.8, sigma: 1 }]);
     if (skull.indices.length > 3000) surfaces.push({ layer: "skull", color: LAYERS.find((l) => l.id === "skull").parts[0].color, mesh: skull });
-    postWarp = composeMniToPostopWarp(D, null, patient.coregWarpField);
-    fit = reconstructLeadsFromCT(patient.ctVol, sceneToPost, null, patient.huThreshold, postWarp);
+    const ct = patient.ctVol, postWarp = composeMniToPostopWarp(D, null, patient.coregWarpField);
+    refit = () => reconstructLeadsFromCT(ct, sceneToPost, null, patient.huThreshold, postWarp);
   }
   onProgress("Comparing with the atlas", 0.97);
-  let agreement = null;
-  try {
-    const rows = await runPair("native", "agreement", labels.vol, await loadTemplateLabels(mniRef), {
-      sceneToLabels: D, mniToScene, warpField: patient.warpField, warpNudge: patient.warpNudge, count: LABELS.length,
-    });
-    agreement = rows.map((r, i) => ({ ...r, name: LABELS[i], dice: 2 * r.shared / (r.patient + r.template) }));
-  } catch (err) {
-    console.warn("[Fixelead] Mapping check unavailable", err);
-  }
-  const normMat = patient.mniToNativeMriMat, warpField = patient.warpField;
+  const { mniToNativeMriMat: normMat, warpField, mriToCtMat, ctVol } = patient;
+  const checkMapping = async () => {
+    try {
+      const rows = await runPair("native", "agreement", labels.vol, await loadTemplateLabels(mniRef), {
+        sceneToLabels: D, mniToScene, warpField, warpNudge: { ...patient.warpNudge }, count: LABELS.length,
+      });
+      return rows.map((r, i) => ({ ...r, name: LABELS[i], dice: 2 * r.shared / (r.patient + r.template) }));
+    } catch (err) {
+      console.warn("[Fixelead] Mapping check unavailable", err);
+      return null;
+    }
+  };
   return {
-    labels, surfaces, fit, agreement, quality, mniToScene,
+    labels, surfaces, refit, checkMapping, quality, mniToScene, agreement: await checkMapping(),
     /** Whether the scans or their alignment changed since. */
-    stale: () => patient.mriVol !== mri || patient.mniToNativeMriMat !== normMat || patient.warpField !== warpField,
+    stale: () => patient.mriVol !== mri || patient.ctVol !== ctVol || patient.mniToNativeMriMat !== normMat ||
+      patient.warpField !== warpField || patient.mriToCtMat !== mriToCtMat,
     toScene: (points) => mapPoints(points, mniToScene, warpField, patient.warpNudge),
   };
 }
@@ -206,7 +209,14 @@ export function createNativeScene(THREE, { drawLead, disposeGroup }) {
   }
   const anatomy = new THREE.Group(), atlas = new THREE.Group(), leadGroup = new THREE.Group();
   scene.add(anatomy, atlas, leadGroup);
-  const state = Object.fromEntries(LAYERS.map((l) => [l.id, { on: l.on, opacity: l.opacity }]));
+  // Each view keeps its own settings. Close to the contacts the outer layers start off, because they would cover them.
+  const looks = {
+    full: Object.fromEntries(LAYERS.map((l) => [l.id, { on: l.on, opacity: l.opacity }])),
+    close: Object.fromEntries(LAYERS.map((l) => [l.id, {
+      on: ["deep", "cerebellum"].includes(l.id), opacity: { deep: 0.14, cerebellum: 0.04 }[l.id] ?? l.opacity,
+    }])),
+  };
+  let look = looks.full;
 
   function material(color, opacity, order) {
     const solid = opacity > 0.98;
@@ -225,29 +235,32 @@ export function createNativeScene(THREE, { drawLead, disposeGroup }) {
     group.add(mesh);
     return mesh;
   }
-  let closeUp = false;
+  function setOpacity(m, opacity) {
+    const solid = opacity >= 0.98;
+    if (m.material.transparent === solid) m.material.needsUpdate = true;
+    Object.assign(m.material, { opacity, transparent: !solid, depthWrite: solid });
+  }
   function applyLayers() {
     for (const m of anatomy.children) {
-      const s = state[m.userData.layer];
-      // Close to the contacts the outer layers would only cover them
-      const opacity = !closeUp ? s.opacity : m.userData.layer === "deep" || m.userData.layer === "cerebellum" ? 0.25 * s.opacity : 0;
-      m.visible = s.on && opacity > 0.005;
-      m.material.opacity = opacity;
-      m.material.transparent = opacity < 0.98;
-      m.material.depthWrite = opacity >= 0.98;
-      m.material.needsUpdate = true;
+      const l = look[m.userData.layer];
+      m.visible = l.on && l.opacity > 0.005;
+      setOpacity(m, l.opacity);
     }
   }
   return {
-    scene, state, applyLayers,
-    setCloseUp(on) { closeUp = on; applyLayers(); },
+    scene,
+    /** Whether a layer is on and its opacity, in the current view. */
+    layer: (id) => look[id],
+    setLayer(id, change) { Object.assign(look[id], change); applyLayers(); },
+    setCloseUp(on) { look = on ? looks.close : looks.full; applyLayers(); },
+    setAtlasOpacity(opacity) { atlas.children.forEach((m) => setOpacity(m, opacity)); },
     has: (layer) => anatomy.children.some((m) => m.userData.layer === layer),
     meshes: () => anatomy.children,
     setAnatomy(surfaces) {
       disposeGroup(anatomy);
       for (const s of surfaces) {
         const order = 1 + LAYERS.findIndex((l) => l.id === s.layer);
-        addMesh(anatomy, s.mesh.positions, s.mesh.indices, s.color, state[s.layer].opacity, order, { layer: s.layer, name: s.name });
+        addMesh(anatomy, s.mesh.positions, s.mesh.indices, s.color, look[s.layer].opacity, order, { layer: s.layer, name: s.name });
       }
       applyLayers();
     },

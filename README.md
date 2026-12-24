@@ -1,6 +1,6 @@
 <div align="center">
 
-# FixelDBS
+# FixelLead
 
 ### *All-in-One 82-Atlas DBS Localization, Directional Orientation & Connectomics Studio*
 
@@ -17,7 +17,7 @@
 
 ## Universal 82-Atlas Library (On-Demand Lazy Loading)
 
-**FixelDBS** boots instantly with the **100 μm FOCUS Atlas** (164 nuclei + 154 connectome tracts + 7T ex vivo MRI) as its default atlas, and lets you lazy-load and simultaneously overlay **any of 82 MNI152 atlases** in **Controls → Atlas**:
+**FixelLead** boots instantly with the **100 μm FOCUS Atlas** (164 nuclei + 154 connectome tracts + 7T ex vivo MRI) as its default atlas, and lets you lazy-load and simultaneously overlay **any of 82 MNI152 atlases** in **Controls → Atlas**:
 
 - **Subcortex & Basal Ganglia:** FOCUS 100 μm *(Default)*, DISTAL (Full / Medium / Minimal / Nano), CIT168, AHEAD, Melbourne Subcortex (Tian 2020), HybraPD, MNI PD25 (Histology & Subcortical), ATAG, Zona Incerta (Lau 2020), BGHAT, Pallidal Parcellations, STN Subdivisions.
 - **Thalamus:** THOMAS (Saranathan 2021), Human Motor Thalamus (Ilinsky 2017), Morel (Jakab 2008), Probabilistic Thalamus (Iglesias 2018), Oxford/Behrens, Akram, Kumar, Yeo Thalamic, Zhang, VIM View.
@@ -34,6 +34,7 @@
 2. **6-DOF Rigid Co-Registration** (CT/MRI → Pre-op MRI) + **Built-in SynthMorph v3 FP16** (`fixel_dbs_app/models/synthmorph_fp16.onnx`, 50.7 MB) or Fast 12-DOF Subcortical Normalization.
 3. **Mini-WarpDrive** local Gaussian refinement + **Automatic 3D DBS Lead Fit** (CT HU & Post-op MRI dark void).
 4. **Directional Lead Orientation (`Orient` tab):** CT DiODe v2 (Streak FFT + COM), CT COM, Dual-Plane X-Ray/Fluoro (AP + Lateral), and Manual, with live perpendicular CT marker slice, 72-bin polar radar, and 3D gold C-marker band.
-5. **Publication Exports:** Atlas SVG, Data CSV, Multi-Page PDF Report (with glassy 3D annotations), JSON, and ZIP of All.
+5. **Reports:** the Reports window writes one report for each analysis that was run, with its figures, tables, limits and references. Save one report as PDF, all of them as one PDF, or a bundle with every PDF, every figure (SVG and 300 dpi PNG), every table (CSV) and the citations (BibTeX and text). Scan file names are left out unless you ask for them.
+6. **Other exports:** Atlas SVG, scene PNG, QC SVG, CSV and JSON.
 
 ---

@@ -1,5 +1,5 @@
 // Rigorous Ground-Truth Steep-Angle (theta_CT = 20..75 deg) & Real Clinical Cerebellar CT
-// Orientation Benchmark for Fixelead's 3D Gantry Forward-CT + Bayesian Multi-Level Solver.
+// Orientation Benchmark for FixelLead's 3D Gantry Forward-CT + Bayesian Multi-Level Solver.
 //
 // Usage:
 //   node tools/orientation_gantry_benchmark.mjs
@@ -14,7 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC = path.join(ROOT, "fixel_dbs_app", "static");
 const CACHE = path.join(ROOT, "fixel_dbs_app", "cache");
 
-// Enable file:// fetch for Fixelead's browser WASM loader under Node
+// Enable file:// fetch for FixelLead's browser WASM loader under Node
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);

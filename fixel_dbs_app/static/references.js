@@ -1,4 +1,4 @@
-// Where each method, atlas and dataset in Fixelead comes from. The References view in the title bar and
+// Where each method, atlas and dataset in FixelLead comes from. The References view in the title bar and
 // the short citations beside the controls both read from this file; bibliographic records are in references_data.js.
 import { REFS } from "./references_data.js";
 
@@ -8,7 +8,7 @@ const APPROX = "The app runs a simplified built-in version when no trained netwo
 
 const SECTIONS = [
   {
-    id: "fixelead", title: "Developed in Fixelead",
+    id: "fixelead", title: "Developed in FixelLead",
     intro: "Methods written for this app. The papers listed under each one are the published work it builds on.",
     entries: [
       e("gantry", "3D gantry forward-CT orientation with a Bayesian posterior", "mardia1999 huber1964 frisch1933 lovell1963 sitz2017 hellerbach2018 dembek2021 hunsche2024",
@@ -78,12 +78,12 @@ const SECTIONS = [
     id: "orientation", title: "Lead orientation",
     intro: "",
     entries: [
-      e("gantry_forward_rust", "3D gantry forward-CT and Bayes", "mardia1999 huber1964 sitz2017 hellerbach2018 dembek2021", "Developed in Fixelead. The papers cover the directional statistics, the robust regression and earlier CT marker methods."),
-      e("template_ncc_rust", "3D template matching", "hellerbach2018 dembek2021", "Developed in Fixelead, building on published CT marker methods."),
-      e("diode_v3_rust", "DiODe v3 (multi-slice)", "hellerbach2018 dembek2021", "A Fixelead variant. The DiODe authors have published v1 and v2 only."),
+      e("gantry_forward_rust", "3D gantry forward-CT and Bayes", "mardia1999 huber1964 sitz2017 hellerbach2018 dembek2021", "Developed in FixelLead. The papers cover the directional statistics, the robust regression and earlier CT marker methods."),
+      e("template_ncc_rust", "3D template matching", "hellerbach2018 dembek2021", "Developed in FixelLead, building on published CT marker methods."),
+      e("diode_v3_rust", "DiODe v3 (multi-slice)", "hellerbach2018 dembek2021", "A FixelLead variant. The DiODe authors have published v1 and v2 only."),
       e("diode_v2", "DiODe v2", "dembek2021 hellerbach2018 sitz2017", "Streak artifact analysis with the marker center of mass, reimplemented here."),
       e("com", "Center of mass", "dembek2021", "The marker center-of-mass step on its own."),
-      e("xray_two", "Two X-ray views", "reinacher2017", "Formula written for Fixelead. The cited paper uses 3D rotational fluoroscopy."),
+      e("xray_two", "Two X-ray views", "reinacher2017", "Formula written for FixelLead. The cited paper uses 3D rotational fluoroscopy."),
     ],
   },
   {
@@ -91,7 +91,7 @@ const SECTIONS = [
     intro: "The VTA tab lists what each paper reports about its accuracy.",
     entries: [
       e("vta_efield", "E-field thresholds", "astrom2015", "Thresholds by pulse width and fiber diameter, and the fixed 0.2 V/mm level."),
-      e("vta_af", "Activating function", "rattay1986 duffley2019", "Thresholds were calibrated in Fixelead."),
+      e("vta_af", "Activating function", "rattay1986 duffley2019", "Thresholds were calibrated in FixelLead."),
       e("vta_dembek", "Dembek sphere", "dembek2017"),
       e("vta_maedler", "Mädler-Coenen sphere", "maedler2012"),
       e("vta_kuncel", "Kuncel sphere", "kuncel2008"),
@@ -123,10 +123,11 @@ const SECTIONS = [
     entries: [
       e("three", "three.js 0.170.0", "", "3D display. threejs.org", "MIT"),
       e("ort", "ONNX Runtime Web 1.21.0", "", "Runs the neural network. onnxruntime.ai", "MIT"),
-      e("jspdf", "jsPDF 2.5.2", "", "PDF report. github.com/parallax/jsPDF", "MIT"),
-      e("jszip", "JSZip 3.10.1", "", "ZIP export. stuk.github.io/jszip", "MIT or GPL-3.0"),
+      e("jspdf", "jsPDF 2.5.2", "", "PDF reports. github.com/parallax/jsPDF", "MIT"),
+      e("jszip", "JSZip 3.10.1", "", "Report bundle. stuk.github.io/jszip", "MIT or GPL-3.0"),
       e("anywidget", "anywidget and marimo", "", "Notebook version of the app. anywidget.dev and marimo.io", "anywidget: MIT"),
-      e("fonts", "IBM Plex and Newsreader", "", "Typefaces, served by Google Fonts."),
+      e("fonts", "IBM Plex", "", "Text and figures in the interface and the reports. github.com/IBM/plex", "SIL Open Font License 1.1"),
+      e("display_font", "FixelLead Display", "", "Headings and the logo. Drawn for FixelLead."),
       e("py", "NumPy, SciPy and scikit-image", "harris2020 virtanen2020 vanderwalt2014", "Used to build the atlas meshes."),
       e("nilearn", "nilearn", "abraham2014", "Supplied the MNI template file."),
       e("nibabel", "NiBabel and h5py", "", "Reading atlas files. nipy.org/nibabel and h5py.org"),
@@ -238,7 +239,7 @@ const ATLASES = {
   linc_subcortical_pathways_maffei_2026: ["maffei2026 gong2026", "One ex vivo right hemisphere at 400 μm; the left side is its mirror image. Preprints, not yet peer reviewed. Thinned to 40 streamlines per bundle. The bundles the authors selected by stimulation hotspot are left out.", "CC BY 4.0, data from DANDI dandiset 001278"],
   deep_white_matter_chauvel_2022: ["chauvel2022 vanessen2013", "Built from 39 HCP subjects, thinned to 40 streamlines per bundle. No separate paper is named by the dataset.", "CC BY 4.0"],
   enigma_symmetric_tracts_bagari_2026: ["bagari2026 yeh2022 garyfallidis2012", "Made from HCP1065 by mirroring the bundles, so it is not independent of it. Full version, thinned to 40 streamlines per bundle.", "CC BY 4.0; its source HCP1065 is CC BY-SA 4.0"],
-  org_fiber_clustering_zhang_2018: ["zhang2018 zhang2019org vanessen2013", "Tracts from 100 HCP subjects, thinned to 40 streamlines per bundle and moved from the atlas space to MNI with an affine fit made for Fixelead. Expect errors of a few millimeters.", "CC BY 4.0"],
+  org_fiber_clustering_zhang_2018: ["zhang2018 zhang2019org vanessen2013", "Tracts from 100 HCP subjects, thinned to 40 streamlines per bundle and moved from the atlas space to MNI with an affine fit made for FixelLead. Expect errors of a few millimeters.", "CC BY 4.0"],
 };
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -278,6 +279,13 @@ function plainCitation(key) {
   const where = `${r.j}. ${r.y}${locator(r) ? `;${locator(r)}` : ""}.`;
   return { who, title: `${r.t}${/[?!]$/.test(r.t) ? "" : "."}`, where };
 }
+
+/** A paper as the reports print it, or null for an unknown key. */
+export const citation = (key) => (REFS[key] ? { ...plainCitation(key), doi: REFS[key].doi || "", link: url(REFS[key]) } : null);
+
+/** An entry of the References view by its id, and every entry of a section. */
+export const refEntry = (id) => ENTRY.get(id) || null;
+export const sectionEntries = (id) => SECTIONS.find((s) => s.id === id)?.entries || [];
 
 const BOOKS = new Set(["morel2007", "mardia1999"]);
 const PROCEEDINGS = new Set(["tian2023", "tian2024", "arsigny2006", "gibson1998", "lorensen1987", "benhimane2004", "wang2016"]);

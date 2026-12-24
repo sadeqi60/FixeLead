@@ -393,7 +393,7 @@ async function gzip(bytes) {
 
 // one-model:mindmap
 var MODEL_BINS = {
-  mindmap: () => new URL("./models/mindmap.bin", import.meta.url).href
+  mindmap: () => new URL("./models/mindmap.bin?raw", import.meta.url).href
 };
 var MODULES = {
   webgl2: {

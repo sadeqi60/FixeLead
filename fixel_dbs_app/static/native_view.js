@@ -100,7 +100,7 @@ let templateLabels = null;
 /** Brainchop's labels of the MNI template, made once with the full model and shipped with the app. */
 async function loadTemplateLabels(mniRef) {
   if (templateLabels) return templateLabels;
-  const res = await fetch(new URL("../cache/mni_labels_2mm.bin.gz", import.meta.url));
+  const res = await fetch(new URL("../cache/mni_labels_2mm.gzip.bin?raw", import.meta.url));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
@@ -157,7 +157,7 @@ export async function buildNative(patient, mniRef, { quality = "fast", labels = 
       });
       return rows.map((r, i) => ({ ...r, name: LABELS[i], dice: 2 * r.shared / (r.patient + r.template) }));
     } catch (err) {
-      console.warn("[Fixelead] Mapping check unavailable", err);
+      console.warn("[FixelLead] Mapping check unavailable", err);
       return null;
     }
   };

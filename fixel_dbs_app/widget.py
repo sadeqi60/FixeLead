@@ -1,4 +1,4 @@
-"""FixelDBS — All-in-One 77-Atlas DBS, Orientation & Connectomics AnyWidget."""
+"""FixelLead — All-in-One 77-Atlas DBS, Orientation & Connectomics AnyWidget."""
 
 from pathlib import Path
 import json

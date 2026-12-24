@@ -1,5 +1,5 @@
 /**
- * Fixelead — High-Performance Rust WASM Client-Side DBS Neuroimaging Pipeline
+ * FixelLead — High-Performance Rust WASM Client-Side DBS Neuroimaging Pipeline
  * 100% In-Browser (Zero PHI Upload):
  *  1. NIfTI-1/2, DICOM, NRRD, MGH/MGZ, Analyze parser & canonical RAS+ world-coordinate sampler
  *  2. Multi-Engine Co-Registration (Post-op CT/MRI -> Pre-op MRI):

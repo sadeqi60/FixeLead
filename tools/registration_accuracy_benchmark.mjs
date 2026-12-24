@@ -1,4 +1,4 @@
-// Ground-truth registration accuracy benchmark for Fixelead (Node >= 20).
+// Ground-truth registration accuracy benchmark for FixelLead (Node >= 20).
 //
 // Generates synthetic native Pre-op MRI + Post-op CT/MRI cases from the bundled 2 mm MNI152 reference with KNOWN
 // affine AND 3D nonlinear diffeomorphic transforms (including post-op brain shift and scanner noise), runs the exact

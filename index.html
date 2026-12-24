@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fixelead</title>
-  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=21" />
+  <title>FixelLead</title>
+  <link rel="icon" type="image/svg+xml" href="./fixel_dbs_app/static/brand/favicon.svg" />
+  <link rel="stylesheet" href="./fixel_dbs_app/static/fixel_dbs_widget.css?v=23" />
   <style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
@@ -19,7 +20,7 @@
       background: #141415; color: #ededed; z-index: 999; transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .ff-loader.done { opacity: 0; pointer-events: none; }
-    .ff-loader-title { font-family: "Newsreader", Georgia, serif; font-size: 32px; line-height: 40px; font-weight: 500; }
+    .ff-loader-logo { display: block; height: 72px; margin-bottom: 8px; }
     .ff-loader-sub { font-size: 14px; line-height: 20px; color: #a8a8ad; font-variant-numeric: tabular-nums; }
     .ff-bar-wrap { width: 320px; height: 4px; border-radius: 2px; background: #2a2a2d; overflow: hidden; }
     .ff-bar-fill {
@@ -30,20 +31,21 @@
 </head>
 <body>
   <div class="ff-loader" id="ff-loader">
-    <div class="ff-loader-title">Fixelead</div>
+    <img class="ff-loader-logo" src="./fixel_dbs_app/static/brand/logo-on-dark.svg" alt="FixelLead" />
     <div class="ff-loader-sub" id="ff-status">Loading atlases and MRI</div>
     <div class="ff-bar-wrap"><div class="ff-bar-fill" id="ff-bar"></div></div>
   </div>
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=40";
+    import widget from "./fixel_dbs_app/static/fixel_dbs_widget.js?v=42";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");
     const loaderEl = document.getElementById("ff-loader");
     const appEl = document.getElementById("app");
 
+    // "?raw" keeps download managers from taking over the .bin requests
     const base = "./fixel_dbs_app/cache/";
     const files = [
       { key: "meshes_meta", url: base + "atlas_meshes.json", kind: "json" },
@@ -53,12 +55,12 @@
       { key: "mri_cb_meta", url: base + "mri_cerebellum.json", kind: "json" },
       { key: "brain_meta", url: base + "brain_shell.json", kind: "json" },
       { key: "mni_ref_meta", url: base + "mni_ref_2mm.json", kind: "json" },
-      { key: "meshes_bin", url: base + "atlas_meshes.bin", kind: "bin" },
-      { key: "tracts_bin", url: base + "connectome_tracts.bin", kind: "bin" },
-      { key: "mri_bin", url: base + "mri_subcortex.bin", kind: "bin" },
-      { key: "mri_cb_bin", url: base + "mri_cerebellum.bin", kind: "bin" },
-      { key: "brain_bin", url: base + "brain_shell.bin", kind: "bin" },
-      { key: "mni_ref_bin", url: base + "mni_ref_2mm.bin", kind: "bin" },
+      { key: "meshes_bin", url: base + "atlas_meshes.bin?raw", kind: "bin" },
+      { key: "tracts_bin", url: base + "connectome_tracts.bin?raw", kind: "bin" },
+      { key: "mri_bin", url: base + "mri_subcortex.bin?raw", kind: "bin" },
+      { key: "mri_cb_bin", url: base + "mri_cerebellum.bin?raw", kind: "bin" },
+      { key: "brain_bin", url: base + "brain_shell.bin?raw", kind: "bin" },
+      { key: "mni_ref_bin", url: base + "mni_ref_2mm.bin?raw", kind: "bin" },
     ];
 
     async function boot() {
@@ -158,7 +160,7 @@
         loaderEl.classList.add("done");
         setTimeout(() => loaderEl.remove(), 400);
       } catch (err) {
-        statusEl.textContent = `Failed to load Fixelead: ${err.message}`;
+        statusEl.textContent = `Failed to load FixelLead: ${err.message}`;
         barEl.style.background = "#e5484d";
         console.error(err);
       }

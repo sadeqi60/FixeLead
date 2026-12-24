@@ -74,9 +74,9 @@ export function buildConnections(entries) {
   return { connections: [...byKey.values()], skipped };
 }
 
-const nodeOf = (k) => NODE.get(k.slice(0, -2));
-const sideOf = (k) => (k.endsWith("L") ? "left" : "right");
-function connectionName(c) {
+export const nodeOf = (k) => NODE.get(k.slice(0, -2));
+export const sideOf = (k) => (k.endsWith("L") ? "left" : "right");
+export function connectionName(c) {
   const [a, b] = [c.a, c.b].map(nodeOf), sa = sideOf(c.a), sb = sideOf(c.b);
   return sa === sb ? `${a.label} and ${b.label}, ${sa}` : `${a.label} ${sa} and ${b.label} ${sb}`;
 }
@@ -174,9 +174,9 @@ export function createCortexMap(THREE, brainMesh, connections) {
 }
 
 // ---- Circle geometry ----
-const R = 172, SIZE = 480, MID = SIZE / 2;
+export const R = 172, SIZE = 480, MID = SIZE / 2;
 const at = (deg, r) => [MID + r * Math.sin((deg * Math.PI) / 180), MID - r * Math.cos((deg * Math.PI) / 180)];
-const LAYOUT = (() => {
+export const LAYOUT = (() => {
   const nodes = new Map(), arcs = [], gap = 3.2, top = 5;
   const count = NODE.size, step = (180 - 2 * top - gap * (GROUPS.length - 1)) / count;
   for (const side of ["R", "L"]) {
@@ -328,7 +328,7 @@ export function createConnectomePanel(host, api) {
     copy.insertBefore(back, copy.firstChild);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml" }));
-    a.download = "fixelead_connectome.svg";
+    a.download = "FixelLead_Connectome.svg";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });

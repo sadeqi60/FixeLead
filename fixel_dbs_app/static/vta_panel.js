@@ -8,7 +8,7 @@ export const DEFAULT_STIM = { mode: "mA", volts: 2.5, pwUs: 60, ohm: 1000, anode
 // Overlaps closer than this are not a real difference: refining the solver grid moves the reference by as much.
 const TIE = 0.02;
 
-const CLASS_LABEL = {
+export const CLASS_LABEL = {
   mono_ring: "One ring contact",
   multi_ring: "Two ring contacts",
   mono_seg: "Directional segments",
@@ -17,11 +17,11 @@ const CLASS_LABEL = {
 };
 
 // What each source itself reports. Kept apart from the errors computed in the app.
-const EVIDENCE = [
+export const EVIDENCE = [
   ["Matched E-field", "10.1109/TBME.2014.2363494", "Åström 2015",
     "Field threshold by pulse width and fiber diameter, from one ring contact at 1 to 5 V. At 60 µs the threshold rose by up to 19% over that range for 5 µm fibers and 37% for 2.5 µm."],
   ["Activating function", "10.1088/1741-2552/ab3c95", "Duffley 2019",
-    "All methods agreed with the axon model for monopolar settings; for bipolar settings only this one did. The article plots its overlap scores but does not print them. Thresholds here were calibrated in Fixelead."],
+    "All methods agreed with the axon model for monopolar settings; for bipolar settings only this one did. The article plots its overlap scores but does not print them. Thresholds here were calibrated in FixelLead."],
   ["E-field 0.2 V/mm", "10.1109/TBME.2014.2363494", "Åström 2015",
     "A common fixed threshold. Åström found it corresponds to fibers of 3 to 3.5 µm at 60 µs."],
   ["Dembek sphere", "10.1016/j.nicl.2016.11.019", "Dembek 2017",
@@ -30,7 +30,7 @@ const EVIDENCE = [
     "Fit to a published axon simulation at 90 µs. Mean misfit 0.012 mm, SD 0.112 mm at 1003 Ω; largest voltage errors +0.356 and −0.326 V."],
   ["Kuncel sphere", "10.1016/j.clinph.2008.02.025", "Kuncel 2008",
     "From thalamic thresholds at 90 µs. The distance constant was 0.22 ± 0.17 V/mm², and predicted thresholds correlated weakly with measured ones (R² = 0.19, n = 6)."],
-  ["Manual radius", null, "", "The sphere Fixelead used before this section existed. It has no published basis."],
+  ["Manual radius", null, "", "The sphere FixelLead used before this section existed. It has no published basis."],
 ].map(([name, doi, source, text]) => ({ name, doi, source, text: text.replace("I found no error figure in the main text.", "No error figure was found in the main text.") }));
 
 export function ensureStim(lead) {
@@ -57,7 +57,7 @@ export function engineStim(lead, model) {
 }
 
 /** Why a method is being used outside the conditions it was published for, or "". */
-function outOfRange(id, stim) {
+export function outOfRange(id, stim) {
   const cls = settingClass(stim);
   const why = [];
   if (["dembek", "maedler", "kuncel"].includes(id)) {
@@ -71,7 +71,7 @@ function outOfRange(id, stim) {
 }
 
 const signed = (v, d) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}`;
-const methodLabel = (id) => [...VTA_METHODS, AXON_METHOD].find((m) => m.id === id)?.label || id;
+export const methodLabel = (id) => [...VTA_METHODS, AXON_METHOD].find((m) => m.id === id)?.label || id;
 const grade = (d) => (d >= 0.9 ? "good" : d < 0.8 ? "low" : "mid");
 
 /**

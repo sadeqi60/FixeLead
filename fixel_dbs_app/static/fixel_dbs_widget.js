@@ -1,4 +1,5 @@
 import * as THREE from "https://esm.sh/three@0.170.0";
+import { lockupSVG } from "./brand.js";
 import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
 import {
   benchmarkCoregistrationEngines,
@@ -22,9 +23,10 @@ import {
   resampleToSubcortexGrid,
 } from "./pipeline.js";
 import { createQCInspector } from "./qc_inspector.js";
+import { createReportsView } from "./reports_view.js";
 import { atlasEntry, atlasRefs, citeLinks, createReferencesView, sourcesCard } from "./references.js";
 import { OVERLAP_METHODS, defaultOverlapView, renderOverlapPanel } from "./overlap_panel.js";
-import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=3";
+import { buildConnections, createConnectomePanel, createCortexMap } from "./connectome.js?v=4";
 import { initVta, overlapHits, placeShape, shapeContains, storePoints } from "./vta_engine.js";
 import { DEFAULT_VTA_MODEL, engineStim, ensureStim, renderVtaPanel } from "./vta_panel.js";
 import { LAYERS, buildNative, createNativeScene, nativeLead } from "./native_view.js?v=3";
@@ -392,32 +394,26 @@ function render({ model, el }) {
   root.innerHTML = `
     <div class="fdbs-header">
       <div class="fdbs-brand">
-        <svg class="fdbs-icon-svg" viewBox="0 0 34 34" fill="none" stroke-linecap="round" aria-hidden="true">
-          <path d="M10.5 25.5C6.8 24.5 4.8 21.1 5.3 17.2C5.6 14.5 7.2 12.6 8.2 10.6C9.5 8 12.6 6.2 16.5 6.2C20.9 6.2 24.4 8.2 26 11.4C28.4 13.1 29.3 16.4 28.4 19.6C27.5 22.8 24.8 25.2 21.6 25.6" stroke="currentColor" stroke-width="2"/>
-          <line x1="23.5" y1="3.5" x2="17" y2="18" stroke="currentColor" stroke-width="2.4"/>
-          <circle cx="17" cy="18" r="3.4" fill="#FA4616"/>
-        </svg>
-        <div>
-          <div class="fdbs-title">Fixelead</div>
-        </div>
+        ${lockupSVG(40, { small: true, cls: "fdbs-logo" })}
       </div>
       <div class="fdbs-toolbar">
         <div id="fdbs-preset-host"></div>
         <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T slices</button>
-        <button class="fdbs-btn fdbs-btn-qc" id="fdbs-open-qc" title="Open Fixelead Registration QC">Registration QC</button>
+        <button class="fdbs-btn fdbs-btn-qc" id="fdbs-open-qc" title="Open FixelLead Registration QC">Registration QC</button>
         <button class="fdbs-btn" id="fdbs-open-conn" title="Which pathways and cortical areas the VTA reaches" aria-pressed="false">Connectome</button>
-        <button class="fdbs-btn" id="fdbs-open-refs" title="Papers, atlases and software behind Fixelead">References</button>
+        <button class="fdbs-btn" id="fdbs-open-reports" title="A report for every analysis, as PDF or as a bundle">Reports</button>
+        <button class="fdbs-btn" id="fdbs-open-refs" title="Papers, atlases and software behind FixelLead">References</button>
         <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Show or hide moving signals along the tracts">Signal effects</button>
         <div class="fdbs-export-wrap" id="fdbs-export-wrap">
-          <button class="fdbs-btn fdbs-caret" id="fdbs-export-trigger" title="Export Atlas SVG, Scene PNG, QC SVG, CSV, JSON, Full PDF, or ZIP">Export</button>
+          <button class="fdbs-btn fdbs-caret" id="fdbs-export-trigger" title="Save pictures, data, reports or the session">Export</button>
           <div class="fdbs-export-menu" id="fdbs-export-menu">
             <button class="fdbs-export-item" id="fdbs-export-svg"><span>Atlas SVG</span><span class="fdbs-export-tag">Vector</span></button>
             <button class="fdbs-export-item" id="fdbs-export-png"><span>Scene PNG</span><span class="fdbs-export-tag">Image</span></button>
             <button class="fdbs-export-item" id="fdbs-export-qc-svg"><span>QC SVG</span><span class="fdbs-export-tag">Vector</span></button>
             <button class="fdbs-export-item" id="fdbs-export-csv"><span>Data + QC CSV</span><span class="fdbs-export-tag">Table</span></button>
             <button class="fdbs-export-item" id="fdbs-export-json"><span>Data + QC JSON</span><span class="fdbs-export-tag">Raw</span></button>
-            <button class="fdbs-export-item" id="fdbs-export-pdf"><span>Full PDF</span><span class="fdbs-export-tag">Report</span></button>
-            <button class="fdbs-export-item" id="fdbs-export-zip"><span>ZIP of all files</span><span class="fdbs-export-tag">Bundle</span></button>
+            <button class="fdbs-export-item" id="fdbs-export-pdf"><span>Complete report</span><span class="fdbs-export-tag">PDF</span></button>
+            <button class="fdbs-export-item" id="fdbs-export-zip"><span>Report bundle</span><span class="fdbs-export-tag">ZIP</span></button>
             <div class="fdbs-export-sep"></div>
             <button class="fdbs-export-item" id="fdbs-save-session"><span>Save session</span><span class="fdbs-export-tag">.json</span></button>
             <button class="fdbs-export-item" id="fdbs-load-session"><span>Load session</span><span class="fdbs-export-tag">Restore</span></button>
@@ -1248,7 +1244,7 @@ function render({ model, el }) {
       if (catItem.nStructures > 0) {
         const [metaResp, binResp] = await Promise.all([
           fetch(`${base}${slug}.json`),
-          fetch(`${base}${slug}.bin`),
+          fetch(`${base}${slug}.bin?raw`),
         ]);
         if (!metaResp.ok || !binResp.ok) throw new Error(`HTTP error loading ${slug}`);
         const metaJson = await metaResp.json();
@@ -1266,7 +1262,7 @@ function render({ model, el }) {
       if (catItem.nTracts > 0) {
         const [tMetaR, tBinR] = await Promise.all([
           fetch(`${base}${slug}_tracts.json`),
-          fetch(`${base}${slug}_tracts.bin`),
+          fetch(`${base}${slug}_tracts.bin?raw`),
         ]);
         if (tMetaR.ok && tBinR.ok) {
           const tJson = await tMetaR.json();
@@ -2151,7 +2147,7 @@ function render({ model, el }) {
         if (contactsView) { frameContacts(); refreshNativeLeads(); }
       }
     } catch (err) {
-      console.error("[Fixelead] Native view", err);
+      console.error("[FixelLead] Native view", err);
       nativeError = `The native view could not be built: ${err.message}`;
       nativeDock.classList.add("open");
     } finally {
@@ -2351,7 +2347,7 @@ function render({ model, el }) {
           const result = await vtaWorker.run({ type: "estimate", spec: vtaSpec(lead), stim: used, method: used.method });
           if (leads.find((l) => l.id === id)?.model === leadModel) vtaResults.set(id, { ...result, key, model: leadModel, used });
         } catch (err) {
-          console.error("[Fixelead] VTA estimate failed", err);
+          console.error("[FixelLead] VTA estimate failed", err);
           vtaErrors.set(id, err.message);
           vtaResults.delete(id);
         }
@@ -2384,7 +2380,7 @@ function render({ model, el }) {
         });
         if (vtaCheck.key === key) vtaCheck = { key, ...r, progress: null, error: null };
       } catch (err) {
-        console.error("[Fixelead] VTA accuracy check failed", err);
+        console.error("[FixelLead] VTA accuracy check failed", err);
         if (vtaCheck.key === key) vtaCheck = { key, rows: null, progress: null, mesh: null, error: err.message };
       } finally {
         vtaCheckBusy = false;
@@ -2512,13 +2508,24 @@ function render({ model, el }) {
         connectomePanel?.refresh();
       }
     } catch (err) {
-      console.error("[Fixelead] Contact comparison failed", err);
+      console.error("[FixelLead] Contact comparison failed", err);
       job.error = err.message;
       connectomePanel?.refresh();
     } finally {
       contactBusy = false;
     }
     scheduleContactProfile();
+  }
+
+  /** Region pairs and the cortical map, made when first needed. */
+  function ensureConnections() {
+    connectomeConns ||= buildConnections(tractEntries.filter((te) => atlasOf(te.meta) === "focus_2026")).connections;
+    if (!cortexMap && brainShellMesh) {
+      cortexMap = createCortexMap(THREE, brainShellMesh, connectomeConns);
+      cortexMap.mesh.visible = false;
+      brainGroup.add(cortexMap.mesh);
+    }
+    return connectomeConns;
   }
 
   function setConnectomeOpen(open) {
@@ -2535,8 +2542,7 @@ function render({ model, el }) {
       return;
     }
     if (!connectomePanel) {
-      connectomeConns = buildConnections(tractEntries.filter((te) => atlasOf(te.meta) === "focus_2026")).connections;
-      if (brainShellMesh) { cortexMap = createCortexMap(THREE, brainShellMesh, connectomeConns); brainGroup.add(cortexMap.mesh); }
+      ensureConnections();
       connectomePanel = createConnectomePanel(connectomeHost, {
         connections: connectomeConns,
         status: () => !leads.some((l) => l.enabled) ? "No lead is on" : !vtaShapes().length ? (leads.some(vtaPending) ? "Solving the VTA" : "No VTA to show") : "",
@@ -2612,7 +2618,7 @@ function render({ model, el }) {
           }
           row = { id, volume: shapes.reduce((a, v) => a + v.result.volume, 0), hits };
         } catch (err) {
-          console.error("[Fixelead] Overlap for a VTA method failed", id, err);
+          console.error("[FixelLead] Overlap for a VTA method failed", id, err);
           row = { id, volume: 0, hits: [], error: err.message };
         }
         if (!current()) return;
@@ -2747,6 +2753,7 @@ function render({ model, el }) {
 
   let qcInspector = null;
   let referencesView = null;
+  let reportsView = null;
   const openReferences = (section) => referencesView?.open(section);
   const loadedAtlasSources = (keep = () => true) => atlasCatalog.filter((a) => (a.slug === "focus_2026" || loadedAtlases.has(a.slug)) && keep(a)).map((a) => atlasEntry(a.slug, a.name));
 
@@ -4519,8 +4526,8 @@ function render({ model, el }) {
       const ey = cy + cardH * 0.5;
       const midX = (lx + ex) * 0.5;
       const isLight = root.dataset.theme === "light";
-      const textFill = isLight ? "#081536" : "#f8fafc";
-      const frostBase = isLight ? "rgba(255, 255, 255, 0.58)" : "rgba(10, 22, 52, 0.38)";
+      const textFill = isLight ? "#171717" : "#ededed";
+      const frostBase = isLight ? "rgba(255, 255, 255, 0.82)" : "rgba(25, 25, 27, 0.82)";
       const tintFill = hexToRgba(ann.color, 0.24);
       annLayers.push(
         `  <g id="${ann.id}">\n` +
@@ -4558,22 +4565,23 @@ function render({ model, el }) {
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "FixelDBS_Atlas.svg";
+    a.download = "FixelLead_Atlas.svg";
     a.click();
     URL.revokeObjectURL(a.href);
   }
 
-  function buildCSVString() {
+  /** `names` keeps the scan file names, which can identify a patient. */
+  function buildCSVString(names = true) {
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const rows = [
       ["SECTION", "ID_OR_CODE", "NAME_OR_MODEL", "HEMI_OR_CONTACTS", "METRIC_1", "METRIC_2", "METRIC_3", "METRIC_4"],
     ];
     // Patient Pipeline, Co-Registration, Normalization & Orientation QC Statistics
     if (patient.mriVol) {
-      rows.push(["PIPELINE_INPUT", "PREOP_MRI", patient.mriVol.name, "native", `shape=${patient.mriVol.shape.join("x")}`, `spacing=${patient.mriVol.spacing.map((v) => v.toFixed(2)).join("x")}mm`, `range=[${Math.round(patient.mriVol.min)},${Math.round(patient.mriVol.max)}]`, ""]);
+      rows.push(["PIPELINE_INPUT", "PREOP_MRI", names ? patient.mriVol.name : "", "native", `shape=${patient.mriVol.shape.join("x")}`, `spacing=${patient.mriVol.spacing.map((v) => v.toFixed(2)).join("x")}mm`, `range=[${Math.round(patient.mriVol.min)},${Math.round(patient.mriVol.max)}]`, ""]);
     }
     if (patient.ctVol) {
-      rows.push(["PIPELINE_INPUT", `POSTOP_${patient.postopModality.toUpperCase()}`, patient.ctVol.name, "native", `shape=${patient.ctVol.shape.join("x")}`, `spacing=${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("x")}mm`, `range=[${Math.round(patient.ctVol.min)},${Math.round(patient.ctVol.max)}]`, ""]);
+      rows.push(["PIPELINE_INPUT", `POSTOP_${patient.postopModality.toUpperCase()}`, names ? patient.ctVol.name : "", "native", `shape=${patient.ctVol.shape.join("x")}`, `spacing=${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("x")}mm`, `range=[${Math.round(patient.ctVol.min)},${Math.round(patient.ctVol.max)}]`, ""]);
     }
     if (patient.coregRes) {
       const cr = patient.coregRes, p = cr.params || {};
@@ -4668,20 +4676,20 @@ function render({ model, el }) {
     const blob = new Blob([buildCSVString()], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "Fixelead_Data.csv";
+    a.download = "FixelLead_Data.csv";
     a.click();
     URL.revokeObjectURL(a.href);
   }
 
-  function buildJSONString() {
+  function buildJSONString(names = true) {
     const fmtOrient = (o) => o ? {
       method: o.method, angleDeg: o.angleDeg, altAngleDeg: o.altAngleDeg,
       comAngleDeg: o.comAngleDeg, diodeAngleDeg: o.diodeAngleDeg,
       polarAngleDeg: o.polarAngleDeg, polarQuality: o.polarQuality,
-      confidence: o.confidence, markerDistMm: o.markerDistMm,
+      confidence: o.confidence, uncertaintyDeg: o.uncertaintyDeg, markerDistMm: o.markerDistMm,
     } : null;
     return JSON.stringify({
-      app: "Fixelead",
+      app: "FixelLead",
       atlas: "FOCUS Atlas (Friedrich et al., Neuron 2027)",
       doi: "https://doi.org/10.1016/j.neuron.2026.11.003",
       generatedAt: new Date().toISOString(),
@@ -4689,8 +4697,8 @@ function render({ model, el }) {
       registrationQC: qcInspector ? qcInspector.getQCMetrics() : null,
       loadedAtlases: [...loadedAtlases],
       pipeline: {
-        preopMri: patient.mriVol ? { name: patient.mriVol.name, shape: patient.mriVol.shape, spacingMm: patient.mriVol.spacing } : null,
-        postopScan: patient.ctVol ? { name: patient.ctVol.name, modality: patient.postopModality, shape: patient.ctVol.shape, spacingMm: patient.ctVol.spacing } : null,
+        preopMri: patient.mriVol ? { name: names ? patient.mriVol.name : undefined, shape: patient.mriVol.shape, spacingMm: patient.mriVol.spacing } : null,
+        postopScan: patient.ctVol ? { name: names ? patient.ctVol.name : undefined, modality: patient.postopModality, shape: patient.ctVol.shape, spacingMm: patient.ctVol.spacing } : null,
         coregistration: patient.coregRes ? {
           nmiBefore: patient.coregRes.nmiBefore, nmiAfter: patient.coregRes.nmiAfter,
           elapsedMs: patient.coregRes.elapsedMs, brainShiftPass: patient.brainShiftPass,
@@ -4741,10 +4749,7 @@ function render({ model, el }) {
     const ctx = off.getContext("2d");
     // Background matching current theme
     const isLight = root.dataset.theme === "light";
-    const bgGrad = ctx.createRadialGradient(off.width * 0.5, off.height * 0.46, 10, off.width * 0.5, off.height * 0.46, off.width * 0.7);
-    if (isLight) { bgGrad.addColorStop(0, "#f6f9ff"); bgGrad.addColorStop(1, "#cbdcf5"); }
-    else { bgGrad.addColorStop(0, "#112a60"); bgGrad.addColorStop(1, "#020714"); }
-    ctx.fillStyle = bgGrad;
+    ctx.fillStyle = isLight ? "#fafafa" : "#141415";
     ctx.fillRect(0, 0, off.width, off.height);
     ctx.drawImage(renderer.domElement, 0, 0, off.width, off.height);
 
@@ -4809,7 +4814,7 @@ function render({ model, el }) {
       // Rounded glassy callout card matching exact main-panel region-tinted style
       ctx.beginPath();
       ctx.roundRect(cx, cy, cardW, cardH, 12);
-      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.58)" : "rgba(10, 22, 52, 0.38)";
+      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.82)" : "rgba(25, 25, 27, 0.82)";
       ctx.fill();
       ctx.fillStyle = hexToRgba(ann.color, 0.24);
       ctx.fill();
@@ -4831,7 +4836,7 @@ function render({ model, el }) {
 
       // Label text (Nature figure house font: Helvetica Neue / Arial)
       ctx.font = `600 ${ann.fontSize}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
-      ctx.fillStyle = isLight ? "#081536" : "#f8fafc";
+      ctx.fillStyle = isLight ? "#171717" : "#ededed";
       ctx.textBaseline = "middle";
       ctx.fillText(ann.text, cx + 24, cy + cardH * 0.5, cardW - 32);
     }
@@ -4841,450 +4846,6 @@ function render({ model, el }) {
     applyCameraCentering(savedOff);
     renderer.render(scene, camera);
     return off.toDataURL("image/png");
-  }
-
-  async function buildPDFDoc() {
-    const { jsPDF } = await import("https://esm.sh/jspdf@2.5.2");
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const img3D = captureAnnotated3DDataURL();
-
-    const prevShow2D = showSlices2D;
-    const prevSlicePos = { ...slicePos };
-    const prevSliceSrc = patient.sliceSource;
-    showSlices2D = true;
-
-    const enabledLeads = leads.filter((l) => l.enabled);
-    const sliceTargets = enabledLeads.length
-      ? enabledLeads.map((l) => ({ label: l.label, color: l.color || "#FA4616", pos: getActiveLeadCentroid(l) }))
-      : [{ label: "Current View", color: "#FA4616", pos: [prevSlicePos.x, prevSlicePos.y, prevSlicePos.z] }];
-
-    const captureTriplanarSet = (sourceKey) => {
-      patient.sliceSource = sourceKey;
-      return sliceTargets.map((t) => {
-        slicePos = { x: t.pos[0], y: t.pos[1], z: t.pos[2] };
-        updateMRISlices();
-        return {
-          label: t.label,
-          pos: t.pos,
-          ax: cAx.toDataURL("image/png"),
-          cor: cCor.toDataURL("image/png"),
-          sag: cSag.toDataURL("image/png"),
-        };
-      });
-    };
-
-    const slices7T = captureTriplanarSet("7t");
-    const hasWarpedMri = !!(patient.warpedMriU8 && patient.warpedMriU8.byteLength > 0);
-    const hasWarpedCt = !!(patient.warpedCtU8 && patient.warpedCtU8.byteLength > 0);
-    const slicesWarpedMri = hasWarpedMri ? captureTriplanarSet("patient_mri") : null;
-    const slicesWarpedCt = hasWarpedCt ? captureTriplanarSet("patient_ct") : null;
-    const slicesWarpedBlend = (hasWarpedMri || hasWarpedCt) ? captureTriplanarSet("blend") : null;
-
-    // Restore user state cleanly
-    slicePos = prevSlicePos;
-    patient.sliceSource = prevSliceSrc;
-    showSlices2D = prevShow2D;
-    if (showSlices2D || showSlices3D.axial || showSlices3D.coronal || showSlices3D.sagittal) updateMRISlices();
-
-    doc.setFillColor(0, 33, 165);
-    doc.rect(0, 0, 210, 24, "F");
-    doc.setFillColor(250, 70, 22);
-    doc.rect(0, 24, 210, 2.2, "F");
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("FixelDBS", 14, 12);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9.5);
-    doc.text("Subcortical Localization & Connectomics  |  Friedrich et al., Neuron (2027)  |  doi:10.1016/j.neuron.2026.11.003", 14, 19);
-
-    doc.setTextColor(20, 30, 55);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.text(`Target Preset: ${presetSel.value}     |     Generated: ${new Date().toLocaleString()}`, 14, 33);
-
-    const aspect = (renderer.domElement.width || 16) / (renderer.domElement.height || 9);
-    const w3d = 182;
-    const h3d = Math.min(76, w3d / aspect);
-    doc.setDrawColor(0, 33, 165);
-    doc.setLineWidth(0.4);
-    doc.addImage(img3D, "PNG", 14, 37, w3d, h3d);
-    doc.rect(14, 37, w3d, h3d);
-
-    const drawTriplanarRow = (row, yTop, shRow) => {
-      const swRow = 58;
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.8);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`${row.label}  —  MNI (${row.pos[0].toFixed(1)}, ${row.pos[1].toFixed(1)}, ${row.pos[2].toFixed(1)}) mm`, 14, yTop);
-      const yImg = yTop + 2.2;
-      doc.setDrawColor(0, 33, 165);
-      doc.setLineWidth(0.25);
-      doc.addImage(row.ax, "PNG", 14, yImg, swRow, shRow);
-      doc.rect(14, yImg, swRow, shRow);
-      doc.addImage(row.cor, "PNG", 76, yImg, swRow, shRow);
-      doc.rect(76, yImg, swRow, shRow);
-      doc.addImage(row.sag, "PNG", 138, yImg, swRow, shRow);
-      doc.rect(138, yImg, swRow, shRow);
-      doc.setFont("helvetica", "oblique");
-      doc.setFontSize(8.0);
-      doc.setTextColor(50, 65, 95);
-      doc.text(`Axial z = ${row.pos[2].toFixed(1)} mm`, 14, yImg + shRow + 3.6);
-      doc.text(`Coronal y = ${row.pos[1].toFixed(1)} mm`, 76, yImg + shRow + 3.6);
-      doc.text(`Sagittal x = ${row.pos[0].toFixed(1)} mm`, 138, yImg + shRow + 3.6);
-      return yImg + shRow + 7.5;
-    };
-
-    let y = 37 + h3d + 5.5;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10.5);
-    doc.setTextColor(0, 33, 165);
-    doc.text("7T Ex Vivo MNI Tri-Planar Slices (Bilateral)", 14, y);
-    y += 4.5;
-    const sh7t = slices7T.length > 1 ? 35 : 42;
-    for (const row of slices7T) {
-      y = drawTriplanarRow(row, y, sh7t);
-    }
-    y += 2;
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10.5);
-    doc.setTextColor(0, 33, 165);
-    doc.text("1. DBS Electrode & Stimulation Parameters", 14, y);
-    y += 5;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(15, 23, 42);
-    for (const l of leads) {
-      if (!l.enabled) continue;
-      const c = getActiveLeadCentroid(l);
-      const line = `${l.label} (${l.model}): Tip=(${l.tip.join(", ")}) mm | Active=[${l.activeContacts.join(", ")}] | ` +
-        `Centroid=(${c.map((v) => v.toFixed(1)).join(", ")}) mm | I=${l.amplitudeMa.toFixed(1)} mA | ${vtaSummary(l)} | ` +
-        `Ring=${l.ringDeg} deg, Arc=${l.arcDeg} deg, Rot=${l.rotDeg || 0} deg`;
-      const split = doc.splitTextToSize(line, 182);
-      doc.text(split, 14, y);
-      y += split.length * 4.5 + 1.5;
-    }
-
-    const addSlicePageBanner = (subtitle) => {
-      doc.addPage();
-      doc.setFillColor(0, 33, 165);
-      doc.rect(0, 0, 210, 12, "F");
-      doc.setFillColor(250, 70, 22);
-      doc.rect(0, 12, 210, 1.2, "F");
-      doc.setTextColor(255, 255, 255);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.text(subtitle, 14, 8);
-      return 20;
-    };
-
-    // Bilateral Warped Patient MNI Tri-Planar Slices (Pre-op MRI, Post-op CT/MRI, and Fusion Blend)
-    const warpedModalities = [];
-    if (slicesWarpedMri) warpedModalities.push({ title: "Warped Patient Pre-op MRI (MNI152 Space) — Both Hemispheres", rows: slicesWarpedMri });
-    if (slicesWarpedCt) {
-      const postLbl = patient.postopModality === "mri" ? "Warped Patient Post-op MRI (MNI152 Space)" : "Warped Patient Post-op CT (MNI152 Space)";
-      warpedModalities.push({ title: `${postLbl} — Both Hemispheres`, rows: slicesWarpedCt });
-    }
-    if (slicesWarpedBlend) warpedModalities.push({ title: "Warped Patient Fusion Blend (Pre-op MRI + Post-op CT/MRI / 7T Overlay) — Both Hemispheres", rows: slicesWarpedBlend });
-
-    if (warpedModalities.length > 0) {
-      let yw = addSlicePageBanner("FixelDBS — Bilateral Warped Patient MNI152 Tri-Planar Slices");
-      const shW = 34;
-      for (const mod of warpedModalities) {
-        const neededH = 8 + mod.rows.length * (shW + 10.5);
-        if (yw + neededH > 286) {
-          yw = addSlicePageBanner("FixelDBS — Bilateral Warped Patient MNI152 Tri-Planar Slices (cont.)");
-        }
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(10.2);
-        doc.setTextColor(0, 33, 165);
-        doc.text(mod.title, 14, yw);
-        yw += 4.5;
-        for (const row of mod.rows) {
-          yw = drawTriplanarRow(row, yw, shW);
-        }
-        yw += 3.5;
-      }
-    }
-
-    const addPageHeader = (subtitle) => {
-      doc.addPage();
-      doc.setFillColor(0, 33, 165);
-      doc.rect(0, 0, 210, 12, "F");
-      doc.setFillColor(250, 70, 22);
-      doc.rect(0, 12, 210, 1.2, "F");
-      doc.setTextColor(255, 255, 255);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.text(subtitle, 14, 8);
-      return 21;
-    };
-
-    let y2 = addPageHeader("FixelDBS — Quantitative Localization, Pipeline QC & Connectomics");
-    let secNum = 2;
-
-    // Include Patient Co-Registration, Normalization, Lead Fit & Orientation QC Statistics when present
-    const hasPipelineData = Boolean(patient.coregRes || patient.normRes || patient.leadRes || orientState.results?.left || orientState.results?.right);
-    if (hasPipelineData) {
-      doc.setTextColor(0, 33, 165);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(11.5);
-      doc.text(`${secNum++}. Native-to-MNI Pipeline, Co-Registration & Orientation QC`, 14, y2);
-      y2 += 5.5;
-
-      const pdfAscii = (s) => String(s ?? "")
-        .replace(/\u0394\u0304/g, "meanDisp")
-        .replace(/\u0394/g, "d")
-        .replace(/\u00B3/g, "^3")
-        .replace(/\u00B2/g, "^2")
-        .replace(/\u2192/g, "->")
-        .replace(/\u2212/g, "-")
-        .replace(/\u2014/g, "-")
-        .replace(/\u2013/g, "-")
-        .replace(/\u00B1/g, "+/-")
-        .replace(/\u00D7/g, "x")
-        .replace(/\u00B0/g, " deg")
-        .replace(/\u00B7/g, "|")
-        .replace(/\u03BC/g, "u")
-        .replace(/[^\x20-\x7E]/g, "");
-
-      // Subtle shaded QC summary box (WinAnsi-safe + multi-line wrapped)
-      const qcLines = [];
-      if (patient.mriVol) {
-        qcLines.push(["Pre-op MRI", `${patient.mriVol.name}  |  Shape: ${patient.mriVol.shape.join("x")}  |  Voxel: ${patient.mriVol.spacing.map((v) => v.toFixed(2)).join("x")} mm`]);
-      }
-      if (patient.ctVol) {
-        qcLines.push([`Post-op ${patient.postopModality.toUpperCase()}`, `${patient.ctVol.name}  |  Shape: ${patient.ctVol.shape.join("x")}  |  Voxel: ${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("x")} mm`]);
-      }
-      if (patient.coregRes) {
-        const cr = patient.coregRes, p = cr.params || {};
-        const crEng = cr.engine ? `${cr.engine}  |  ` : "";
-        qcLines.push([
-          "Co-Registration",
-          `${crEng}NMI: ${cr.nmiBefore} -> ${cr.nmiAfter} (${cr.elapsedMs} ms)  |  t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm  |  r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)}) deg`,
-        ]);
-      }
-      if (patient.normRes) {
-        const nr = patient.normRes, p = nr.params || {};
-        qcLines.push([
-          "MRI -> MNI Norm",
-          `${nr.engine}  |  NMI: ${nr.nmiBefore} -> ${nr.nmiAfter} (${nr.elapsedMs} ms)`,
-        ]);
-        qcLines.push([
-          "Affine Params",
-          `t=(${(p.tx || 0).toFixed(1)}, ${(p.ty || 0).toFixed(1)}, ${(p.tz || 0).toFixed(1)}) mm  |  r=(${(p.rx || 0).toFixed(1)}, ${(p.ry || 0).toFixed(1)}, ${(p.rz || 0).toFixed(1)}) deg  |  s=(${(p.sx || 1).toFixed(3)}, ${(p.sy || 1).toFixed(3)}, ${(p.sz || 1).toFixed(3)})`,
-        ]);
-        if (nr.synthStats) {
-          const sm = nr.synthStats;
-          const warpLbl = String(nr.engine || "").includes("SynthMorph") ? "SynthMorph FP16" : "Nonlinear Warp";
-          qcLines.push([
-            warpLbl,
-            `EP: ${sm.epUsed}  |  Grid: ${sm.gridSize}^3 @ 2 mm  |  Mean Subcort Disp: ${sm.meanSubcortexDispMm} mm  |  Max Disp: ${sm.maxDispMm} mm (${sm.elapsedMs} ms)`,
-          ]);
-        }
-      }
-      const wn = patient.warpNudge;
-      if (wn && (Math.abs(wn.dx) > 0.01 || Math.abs(wn.dy) > 0.01 || Math.abs(wn.dz) > 0.01)) {
-        qcLines.push(["Mini-WarpDrive", `dx=${wn.dx.toFixed(1)} mm, dy=${wn.dy.toFixed(1)} mm, dz=${wn.dz.toFixed(1)} mm, sigma=${wn.sigma} mm`]);
-      }
-      if (patient.leadRes) {
-        for (const side of ["left", "right"]) {
-          const lf = patient.leadRes[side];
-          if (!lf) continue;
-          qcLines.push([
-            `Auto-Fit (${side === "left" ? "L" : "R"})`,
-            `Tip=(${lf.tip.join(", ")}) mm  |  Ring=${lf.ringDeg} deg, Arc=${lf.arcDeg} deg  |  Inliers=${lf.nVoxels} vox  |  RANSAC QC: ${lf.robust === false ? "CHECK SLICE" : "PASS"}`,
-          ]);
-        }
-      }
-      for (const side of ["left", "right"]) {
-        const or = orientState.results?.[side];
-        if (!or) continue;
-        const mLabel = or.method === "gantry_forward_rust" ? "3D Gantry Forward-CT"
-          : or.method === "template_ncc_rust" ? "3D Template-NCC"
-          : or.method === "diode_v3_rust" ? "CT DiODe v3"
-          : or.method === "com" ? "CT COM"
-          : "CT DiODe v2";
-        const uPdf = or.uncertaintyDeg != null ? ` +- ${or.uncertaintyDeg} deg` : "";
-        const snrPdf = or.markerSnrSigma != null ? `  |  SNR=${or.markerSnrSigma}sigma` : "";
-        qcLines.push([
-          `Orient (${side === "left" ? "L" : "R"})`,
-          `${mLabel}: phi=${or.angleDeg >= 0 ? "+" : ""}${or.angleDeg}${uPdf} (alt180: ${or.altAngleDeg} deg)  |  CT Polar=${or.polarAngleDeg} deg (${or.polarQuality})  |  Conf=${or.confidence}%${snrPdf}`,
-        ]);
-      }
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(8.1);
-      const wrappedQc = qcLines.map(([k, v]) => [pdfAscii(k), doc.splitTextToSize(pdfAscii(v), 142)]);
-      const lineStep = 4.4;
-      const rowGap = 1.2;
-      const boxH = wrappedQc.reduce((acc, [, lns]) => acc + lns.length * lineStep + rowGap, 0) + 5.5;
-      doc.setFillColor(243, 246, 253);
-      doc.setDrawColor(196, 212, 240);
-      doc.setLineWidth(0.3);
-      doc.roundedRect(14, y2 - 1.5, 182, boxH, 2, 2, "FD");
-      y2 += 3.2;
-      doc.setFontSize(8.1);
-      for (const [k, lns] of wrappedQc) {
-        doc.setFont("helvetica", "bold");
-        doc.setTextColor(0, 33, 165);
-        doc.text(k, 17, y2);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(15, 23, 42);
-        for (let li = 0; li < lns.length; li++) {
-          doc.text(lns[li], 48, y2 + li * lineStep);
-        }
-        y2 += lns.length * lineStep + rowGap;
-      }
-      y2 += 5.5;
-    }
-
-    if (y2 > 225) y2 = addPageHeader("FixelDBS — Multi-Atlas Quantitative Localization & Connectomics");
-    doc.setTextColor(0, 33, 165);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11.5);
-    doc.text(`${secNum++}. VTA Anatomical Localization (${loadedAtlases.size} Loaded Atlas${loadedAtlases.size > 1 ? "es" : ""})`, 14, y2);
-    y2 += 6;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.8);
-    doc.setTextColor(15, 23, 42);
-    doc.text("Code", 14, y2); doc.text("Structure Name", 34, y2); doc.text("Hemi", 112, y2);
-    doc.text("% VTA", 130, y2); doc.text("Overlap (mm3)", 150, y2); doc.text("Dist (mm)", 180, y2);
-    doc.setDrawColor(180, 195, 220);
-    doc.line(14, y2 + 1.5, 196, y2 + 1.5);
-    y2 += 5.8;
-    doc.setFont("helvetica", "normal");
-    for (const o of lastOverlaps.slice(0, 20)) {
-      if (y2 > 282) {
-        y2 = addPageHeader("FixelDBS — VTA Localization (Continued)");
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8.8);
-        doc.setTextColor(15, 23, 42);
-      }
-      doc.text(String(o.code).slice(0, 11), 14, y2); doc.text(o.name.slice(0, 42), 34, y2); doc.text(o.hemi, 112, y2);
-      doc.text(`${o.vtaPct}%`, 130, y2); doc.text(`${o.overlapMm3}`, 150, y2); doc.text(`${o.distMm}`, 180, y2);
-      y2 += 5.0;
-    }
-
-    y2 += 7;
-    if (y2 > 245) y2 = addPageHeader("FixelDBS — Connectomic Fiber Filtering");
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11.5);
-    doc.setTextColor(250, 70, 22);
-    doc.text(`${secNum++}. Connectomic Fiber Filtering (Recruited Pathways)`, 14, y2);
-    y2 += 6;
-    doc.setFontSize(8.8);
-    doc.setTextColor(15, 23, 42);
-    doc.text("Pathway", 14, y2); doc.text("Circuit Group", 95, y2); doc.text("Hemi", 150, y2); doc.text("% Recruited", 166, y2);
-    doc.setDrawColor(235, 195, 180);
-    doc.line(14, y2 + 1.5, 196, y2 + 1.5);
-    y2 += 5.8;
-    doc.setFont("helvetica", "normal");
-    for (const h of lastTractHits.slice(0, 22)) {
-      if (y2 > 282) {
-        y2 = addPageHeader("FixelDBS — Connectomic Fiber Filtering (Continued)");
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8.8);
-        doc.setTextColor(15, 23, 42);
-      }
-      doc.text(h.name.slice(0, 44), 14, y2); doc.text(h.group.slice(0, 28), 95, y2);
-      doc.text(h.hemi, 150, y2); doc.text(`${h.activatedPct}% (${h.activatedLines}/${h.totalLines})`, 166, y2);
-      y2 += 5.0;
-    }
-    // Unified Registration QC Section (Co-Registration + Normalization Deviation Visuals & Scorecard)
-    if (qcInspector) {
-      const qcFigs = qcInspector.captureQCFigures();
-      const blocks = [
-        { title: "Co-Registration QC (Post-op CT/MRI vs Pre-op MRI) — Edge Contour Deviation", snap: qcFigs.coreg },
-        { title: "Normalization QC (Warped Native MRI/CT vs MNI152 7T & Atlases) — Edge & Atlas Contours", snap: qcFigs.norm },
-      ].filter((b) => b.snap && b.snap.metrics.available && b.snap.images);
-      if (blocks.length > 0) {
-        let yq = addPageHeader("Fixelead Registration QC — Co-Registration & Normalization Deviation");
-        doc.setTextColor(0, 33, 165);
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(11.5);
-        doc.text(`${secNum++}. Registration QC: Quantitative Deviation & Multi-Planar Visual Verification`, 14, yq);
-        yq += 5.5;
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8.0);
-        doc.setTextColor(50, 65, 95);
-        doc.text("Color Legend: Cyan = Reference Edges | Orange = Moving Edges | White = Exact Alignment | Colored Outlines = Active 3D Atlas ROIs", 14, yq);
-        yq += 6.0;
-        for (const blk of blocks) {
-          const m = blk.snap.metrics, im = blk.snap.images;
-          if (yq + 82 > 286) yq = addPageHeader("Fixelead Registration QC (cont.)");
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(9.5);
-          doc.setTextColor(0, 33, 165);
-          doc.text(blk.title, 14, yq);
-          yq += 4.5;
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(8.0);
-          doc.setTextColor(15, 23, 42);
-          doc.text(`Status: ${m.status}  |  Residual NMI Shift: ${m.meanEdgeDevMm} mm  |  Peak Axis: ${m.hd95Mm} mm  |  Align Score: ${m.edgeOverlapPct}%  |  NMI: ${m.nmiBefore ?? "-"} -> ${m.nmiAfter ?? "-"}`, 14, yq);
-          yq += 3.5;
-          const swRow = 58, shRow = 44;
-          doc.setDrawColor(0, 33, 165);
-          doc.setLineWidth(0.25);
-          doc.addImage(im.ax, "PNG", 14, yq, swRow, shRow); doc.rect(14, yq, swRow, shRow);
-          doc.addImage(im.cor, "PNG", 76, yq, swRow, shRow); doc.rect(76, yq, swRow, shRow);
-          doc.addImage(im.sag, "PNG", 138, yq, swRow, shRow); doc.rect(138, yq, swRow, shRow);
-          doc.setFont("helvetica", "oblique");
-          doc.setFontSize(7.8);
-          doc.setTextColor(50, 65, 95);
-          doc.text(`Axial z = ${m.posMm[2]} mm`, 14, yq + shRow + 3.6);
-          doc.text(`Coronal y = ${m.posMm[1]} mm`, 76, yq + shRow + 3.6);
-          doc.text(`Sagittal x = ${m.posMm[0]} mm`, 138, yq + shRow + 3.6);
-          yq += shRow + 10.5;
-        }
-      }
-    }
-    return doc;
-  }
-
-  async function exportPDFReport() {
-    const trig = root.querySelector("#fdbs-export-trigger");
-    const oldText = trig.textContent;
-    trig.textContent = "Building PDF...";
-    try {
-      const doc = await buildPDFDoc();
-      doc.save("Fixelead_Report.pdf");
-    } catch (err) {
-      console.error("PDF export failed:", err);
-      alert("PDF export failed: " + err.message);
-    } finally {
-      trig.textContent = oldText;
-    }
-  }
-
-  async function exportZipBundle() {
-    const trig = root.querySelector("#fdbs-export-trigger");
-    const oldText = trig.textContent;
-    trig.textContent = "Packing ZIP...";
-    try {
-      const { default: JSZip } = await import("https://esm.sh/jszip@3.10.1");
-      const zip = new JSZip();
-      zip.file("Fixelead_Atlas.svg", buildAtlasSVGString());
-      const scenePngUrl = captureAnnotated3DDataURL();
-      zip.file("Fixelead_Scene.png", scenePngUrl.split(",")[1], { base64: true });
-      if (qcInspector) zip.file("Fixelead_Registration_QC.svg", qcInspector.buildQCSvg());
-      zip.file("Fixelead_Data.csv", buildCSVString());
-      zip.file("Fixelead_Report.json", buildJSONString());
-      const pdfDoc = await buildPDFDoc();
-      zip.file("Fixelead_Report.pdf", pdfDoc.output("arraybuffer"));
-      const blob = await zip.generateAsync({ type: "blob" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "Fixelead_Bundle.zip";
-      a.click();
-      URL.revokeObjectURL(a.href);
-    } catch (err) {
-      console.error("ZIP export failed:", err);
-      alert("ZIP export failed: " + err.message);
-    } finally {
-      trig.textContent = oldText;
-    }
   }
 
   // ---- Interactive 3D Raycasting: Click Contacts, Drag Lead Shaft, Hover Tooltip ----
@@ -5706,6 +5267,71 @@ function render({ model, el }) {
   });
 
   referencesView = createReferencesView({ root, getCatalog: () => atlasCatalog });
+
+  // ---- Reports ----
+  const vtaNear = (shapes, bbox) => shapes.filter((v) => boxesMeet(bbox, v));
+  reportsView = createReportsView({
+    root,
+    app: {
+      THREE, patient, renderer, scene, camera, mriMeta, mriU8, mniRefVol, structEntries, tractEntries, vtaResults, orientState, leadMatch,
+      nativeScene, disposeGroup, drawLead, getLeadContacts, getActiveLeadCentroid, vtaShapes, vtaSpec, makeVtaWorker, leadMatchText,
+      brain: brainShellMesh,
+      groups: { brain: brainGroup, atlas: atlasGroup, tracts: tractsGroup, leads: leadsGroup, slices: slices3DGroup, fx: fxGroup, metal: ctArtifactGroup, gizmo: gizmoGroup, vta: vtaGroup },
+      get leads() { return leads; },
+      get vtaModel() { return vtaModel; },
+      get vtaBenchmark() { return vtaBenchmark; },
+      get overlaps() { return lastOverlaps; },
+      get tractHits() { return lastTractHits; },
+      get preset() { return presetSel.value; },
+      get native() { return native; },
+      get nativeShift() { return nativeShift; },
+      get cortexMap() { return cortexMap; },
+      atlasSources: () => loadedAtlasSources(),
+      atlasOf,
+      connections: () => ({ connections: ensureConnections() }),
+      ensureCortexMap: () => { ensureConnections(); return cortexMap; },
+      /** Resolves when the VTA of every lead that is on has been solved or has failed. */
+      async vtaReady() {
+        await initVta();
+        while (leads.some(vtaPending)) {
+          requestVta();
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        computeLocalizationAndConnectomics(false);
+      },
+      overlapOf(shapes) {
+        const rois = [], tracts = [];
+        for (const e of structEntries) {
+          const near = vtaNear(shapes, e.meta.bbox), n = near.length ? pointsInside(e, near) : 0;
+          if (n) rois.push({ id: e.meta.id, name: e.meta.name, code: e.meta.code, hemi: e.meta.hemi, color: e.meta.color, structPct: (100 * n) / e.meta.nPts });
+        }
+        for (const te of tractEntries) if (linesHit(te, vtaNear(shapes, te.meta.bbox)).length) tracts.push(te.meta.id);
+        return { rois, tracts };
+      },
+      /** Streamlines reached in each bundle of the connectome. */
+      tractsOf(shapes) {
+        const hits = new Map();
+        for (const c of ensureConnections()) for (const { te, id } of c.tracts) {
+          const n = linesHit(te, vtaNear(shapes, te.meta.bbox)).length;
+          if (n) hits.set(id, n);
+        }
+        return hits;
+      },
+      /** Runs `fn` with the leads drawn in the native scene, whatever view is open. */
+      withNativeLeads(fn) {
+        const was = viewMode;
+        viewMode = "native";
+        try {
+          refreshNativeLeads();
+          refreshNativeAtlas();
+          return fn();
+        } finally { viewMode = was; }
+      },
+      restoreView: () => { applyOverlapView(); paintCortex(); applyLook(); onResize(); renderScene(); },
+      csv: buildCSVString, json: buildJSONString,
+    },
+  });
+  root.querySelector("#fdbs-open-reports").addEventListener("click", () => reportsView.open());
   root.querySelector("#fdbs-open-refs").addEventListener("click", () => openReferences());
 
   root.querySelector("#fdbs-toggle-2d").addEventListener("click", (e) => {
@@ -5766,7 +5392,7 @@ function render({ model, el }) {
     exportWrap.classList.remove("open");
     const a = document.createElement("a");
     a.href = viewMode === "atlas" ? captureAnnotated3DDataURL() : (renderScene(), renderer.domElement.toDataURL("image/png"));
-    a.download = "Fixelead_Scene.png";
+    a.download = "FixelLead_Scene.png";
     a.click();
   });
   root.querySelector("#fdbs-export-qc-svg")?.addEventListener("click", () => {
@@ -5775,22 +5401,22 @@ function render({ model, el }) {
     const blob = new Blob([qcInspector.buildQCSvg()], { type: "image/svg+xml;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "Fixelead_Registration_QC.svg";
+    a.download = "FixelLead_Registration_QC.svg";
     a.click();
     URL.revokeObjectURL(a.href);
   });
   root.querySelector("#fdbs-export-csv").addEventListener("click", () => { exportWrap.classList.remove("open"); exportCSV(); });
-  root.querySelector("#fdbs-export-pdf").addEventListener("click", () => { exportWrap.classList.remove("open"); exportPDFReport(); });
+  root.querySelector("#fdbs-export-pdf").addEventListener("click", () => { exportWrap.classList.remove("open"); reportsView.openAndSave("pdf"); });
   root.querySelector("#fdbs-export-json").addEventListener("click", () => {
     exportWrap.classList.remove("open");
     const blob = new Blob([buildJSONString()], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "Fixelead_Report.json";
+    a.download = "FixelLead_Report.json";
     a.click();
     URL.revokeObjectURL(a.href);
   });
-  root.querySelector("#fdbs-export-zip").addEventListener("click", () => { exportWrap.classList.remove("open"); exportZipBundle(); });
+  root.querySelector("#fdbs-export-zip").addEventListener("click", () => { exportWrap.classList.remove("open"); reportsView.openAndSave("zip"); });
 
   // ---- Session Save & Restore (100% client-side JSON + gzipped MNI slices) ----
   async function u8ToGzB64(u8) {
@@ -5840,7 +5466,7 @@ function render({ model, el }) {
     ]);
     return {
       format: "fixel-session-v1",
-      app: "FixelDBS",
+      app: "FixelLead",
       savedAt: new Date().toISOString(),
       theme: root.dataset.theme || "dark",
       selectedPreset: presetSel.value,
@@ -5911,7 +5537,7 @@ function render({ model, el }) {
       if (activeTab === "patient") renderSidebar();
       const payload = await buildSessionPayload();
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      const fname = `FixelDBS_Session_${stamp}.json`;
+      const fname = `FixelLead_Session_${stamp}.json`;
       const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -6064,7 +5690,7 @@ function render({ model, el }) {
         root.querySelectorAll(".fdbs-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
       }
 
-      const appNote = s.app && s.app !== "FixelDBS" ? ` (saved from ${s.app})` : "";
+      const appNote = s.app && !["FixelLead", "Fixelead", "FixelDBS"].includes(s.app) ? ` (saved from ${s.app})` : "";
       patient.statusLog = `Session restored from ${file.name}${appNote} · saved ${s.savedAt ? s.savedAt.slice(0, 19).replace("T", " ") : ""}.`;
     } catch (err) {
       patient.statusLog = `Load session error: ${err.message}`;
@@ -6231,12 +5857,12 @@ function render({ model, el }) {
   fetch(new URL("../cache/vta_benchmark.json", import.meta.url))
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((b) => { vtaBenchmark = b; if (activeTab === "vta") renderSidebar(); })
-    .catch((err) => console.warn("[Fixelead] VTA benchmark table unavailable", err));
+    .catch((err) => console.warn("[FixelLead] VTA benchmark table unavailable", err));
 
   updateAll(true);
   renderSidebar();
   rafId = requestAnimationFrame(animate);
-  console.log(`[Fixelead] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
+  console.log(`[FixelLead] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
 
   return () => {
     cancelAnimationFrame(rafId);

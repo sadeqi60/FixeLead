@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.10.0"
-app = marimo.App(width="full", app_title="FixelDBS")
+app = marimo.App(width="full", app_title="FixelLead")
 
 
 @app.cell

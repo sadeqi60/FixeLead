@@ -1,3 +1,4 @@
+import { lockup, shapesToSVG } from "./brand.js";
 /**
  * CerebelFixel — Brainchop-Style Interactive Registration & Normalization QC Studio
  * ---------------------------------------------------------------------------------
@@ -1405,52 +1406,37 @@ export function createQCInspector({
   function buildQCSvg() {
     const { coreg, norm } = captureQCFigures();
     const isLight = root.dataset.theme === "light";
-    const bg = isLight ? "#f4f7fc" : "#040b1d";
-    const cardBg = isLight ? "#ffffff" : "#0b1633";
-    const stroke = isLight ? "#cbd5e1" : "#253a6b";
-    const txt = isLight ? "#0f172a" : "#f1f5f9";
-    const muted = isLight ? "#475569" : "#93c5fd";
+    const [bg, line, txt, muted] = isLight ? ["#ffffff", "#dcdcdf", "#171717", "#55555a"] : ["#141415", "#343438", "#ededed", "#a8a8ad"];
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const STATUS = { PASS_SUB05MM: "Under 0.5 mm", PASS: "Under 1.5 mm", REVIEW: "Look at it", CHECK: "Check it", NO_DATA: "No scans" };
+    const mm = (v) => (v == null ? "not measured" : `${v} mm`);
 
-    const renderSection = (title, snap, y0) => {
+    const section = (title, snap, y0) => {
       const m = snap.metrics;
-      const badgeCol = m.status === "PASS" ? "#16a34a" : m.status === "REVIEW" ? "#d97706" : "#dc2626";
-      const kpi = m.available
-        ? `Status: ${m.status}  |  Mean Edge Dev: ${m.meanEdgeDevMm} mm  |  HD95: ${m.hd95Mm} mm  |  <=2mm: ${m.edgeOverlapPct}%  |  NCC: ${m.ncc}  |  NMI: ${m.nmiBefore ?? "-"} -> ${m.nmiAfter ?? "-"}`
-        : "No paired patient volume loaded for this QC stage.";
-      let body = `
-        <rect x="24" y="${y0}" width="1152" height="310" rx="14" fill="${cardBg}" stroke="${stroke}" stroke-width="1.2"/>
-        <text x="44" y="${y0 + 30}" fill="${txt}" font-size="16" font-weight="700">${esc(title)}</text>
-        <rect x="990" y="${y0 + 12}" width="164" height="24" rx="12" fill="${badgeCol}" opacity="0.2" stroke="${badgeCol}"/>
-        <text x="1072" y="${y0 + 28}" fill="${badgeCol}" font-size="12" font-weight="700" text-anchor="middle">${esc(m.status)}</text>
-        <text x="44" y="${y0 + 52}" fill="${muted}" font-size="12">${esc(kpi)}</text>
-      `;
+      const note = m.available
+        ? `Residual shift ${mm(m.meanEdgeDevMm)}, largest along one axis ${mm(m.hd95Mm)}, mutual information ${m.nmiBefore ?? "?"} to ${m.nmiAfter ?? "?"}. These are the app's own estimates.`
+        : "No pair of scans is loaded for this step.";
+      let body = `<text x="32" y="${y0 + 24}" fill="${txt}" font-size="18" font-weight="500">${esc(title)}</text>
+        <text x="1168" y="${y0 + 24}" fill="${txt}" font-size="14" font-weight="500" text-anchor="end">${esc(STATUS[m.status] || m.status)}</text>
+        <text x="32" y="${y0 + 48}" fill="${muted}" font-size="13">${esc(note)}</text>`;
       if (snap.images) {
-        const imgs = [
-          { lbl: `Axial z = ${m.posMm[2]} mm`, url: snap.images.ax, x: 44 },
-          { lbl: `Coronal y = ${m.posMm[1]} mm`, url: snap.images.cor, x: 418 },
-          { lbl: `Sagittal x = ${m.posMm[0]} mm`, url: snap.images.sag, x: 792 },
-        ];
-        for (const im of imgs) {
-          body += `
-            <rect x="${im.x}" y="${y0 + 66}" width="356" height="214" rx="8" fill="#020611" stroke="${stroke}"/>
-            <image href="${im.url}" x="${im.x + 2}" y="${y0 + 68}" width="352" height="210" preserveAspectRatio="xMidYMid meet"/>
-            <text x="${im.x + 178}" y="${y0 + 298}" fill="${muted}" font-size="11.5" font-weight="600" text-anchor="middle">${esc(im.lbl)}</text>
-          `;
-        }
+        [["Axial z", m.posMm[2], snap.images.ax], ["Coronal y", m.posMm[1], snap.images.cor], ["Sagittal x", m.posMm[0], snap.images.sag]].forEach(([name, v, href], i) => {
+          const x = 32 + i * 384;
+          body += `<rect x="${x}" y="${y0 + 64}" width="368" height="224" rx="6" fill="#000000"/>
+            <image href="${href}" x="${x}" y="${y0 + 64}" width="368" height="224" preserveAspectRatio="xMidYMid meet"/>
+            <text x="${x}" y="${y0 + 308}" fill="${muted}" font-size="13">${name} = ${v} mm</text>`;
+        });
       }
       return body;
     };
-
     return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
-  <rect width="1200" height="750" fill="${bg}"/>
-  <rect width="1200" height="64" fill="#0021A5"/>
-  <rect y="64" width="1200" height="4" fill="#FA4616"/>
-  <text x="28" y="40" fill="#ffffff" font-family="Newsreader, Georgia, serif" font-size="26" font-weight="700">Fixelead Registration QC</text>
-  <text x="1172" y="40" fill="#dbeafe" font-size="12" text-anchor="end">Cyan = Reference Edges  |  Orange = Moving Edges  |  White = Aligned</text>
-  ${renderSection("1. Co-Registration QC (Post-op CT/MRI vs Pre-op MRI)", coreg, 88)}
-  ${renderSection("2. Normalization QC (Warped Native MRI/CT vs MNI152 7T & Atlases)", norm, 418)}
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" font-family="'IBM Plex Sans', Helvetica, Arial, sans-serif">
+  <rect width="1200" height="780" fill="${bg}"/>
+  <g transform="translate(30 20)">${shapesToSVG(lockup(48).shapes, txt)}</g>
+  <text x="1168" y="50" fill="${muted}" font-size="13" text-anchor="end">Registration QC. Cyan: reference edges. Orange: moving edges. White: both.</text>
+  <path d="M32 84H1168M32 428H1168" stroke="${line}"/>
+  ${section("Co-registration, post-op scan to pre-op MRI", coreg, 92)}
+  ${section("Mapping, patient to MNI template", norm, 436)}
 </svg>`;
   }
 

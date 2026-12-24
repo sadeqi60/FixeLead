@@ -393,8 +393,8 @@ async function gzip(bytes) {
 
 // one-model:mindmap-fast
 var MODEL_BINS = {
-  "mindmap-fast": () => new URL("./models/mindmap-fast.bin", import.meta.url).href,
-  "16chan18cls": () => new URL("./models/mindmap-fast.bin", import.meta.url).href
+  "mindmap-fast": () => new URL("./models/mindmap-fast.bin?raw", import.meta.url).href,
+  "16chan18cls": () => new URL("./models/mindmap-fast.bin?raw", import.meta.url).href
 };
 var MODULES = {
   webgl2: {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Multi-threaded local HTTP server for Fixelead.
+Multi-threaded local HTTP server for FixelLead.
 Serves binary cache/model assets via /asset/<filename> with non-downloadable MIME type
 so Windows download managers (IDM/FDM) and antivirus HTTP filters never hijack .bin fetches,
 while also supporting direct static file paths.
@@ -18,7 +18,7 @@ CACHE_DIR = os.path.join(ROOT_DIR, "fixel_dbs_app", "cache")
 MODELS_DIR = os.path.join(ROOT_DIR, "fixel_dbs_app", "models")
 
 
-class FixeleadHandler(http.server.SimpleHTTPRequestHandler):
+class FixelLeadHandler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -73,9 +73,9 @@ class FixeleadHandler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
-    handler = functools.partial(FixeleadHandler, directory=ROOT_DIR)
+    handler = functools.partial(FixelLeadHandler, directory=ROOT_DIR)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
-    print(f"Fixelead running at http://127.0.0.1:{port}/index.html")
+    print(f"FixelLead running at http://127.0.0.1:{port}/index.html")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

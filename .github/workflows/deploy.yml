@@ -1,4 +1,4 @@
-name: Deploy Fixelead to GitHub Pages
+name: Deploy FixelLead to GitHub Pages
 
 on:
   push:

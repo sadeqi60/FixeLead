@@ -8,10 +8,9 @@
 //!   3. `diode_v3_rust`: Multi-slice 3D Radon/Sinogram + Auto-Axial Peak Search + Huber Robust Streak Rejection
 //!   4. `diode_v2` & `com`: Fast Rust-accelerated implementations of standard CT DiODe v2 and CT COM
 
-use crate::lead_fit::{fit_lead, Tip};
-use crate::lead_model::{self, LAYOUTS};
+use crate::lead_fit::{fit_lead, middle, Frame, LeadFit, Mark, Tip, DISTAL_STEP_DEG};
+use crate::lead_model::{self, Layout, LAYOUTS};
 use crate::leads::Mapping;
-use crate::marker_fit::{fit_markers, Frame, Markers};
 use crate::volume::{mat4_mul, mat4_invert, transform_pt, MemoryOrder, Volume, WarpField};
 
 #[derive(Clone, Copy, Debug)]
@@ -1140,9 +1139,22 @@ fn estimate_gantry_forward_bayesian(
     }
 
     // What the metal along the lead says: where the contacts end, and whether there is one marker or two
+    let start: [f64; 3] = std::array::from_fn(|k| tip[k] - beyond_mm * dir[k]);
+    let found = lead_model::identify(ct_vol, &Mapping { matrix: mni_to_ct, warp: None, nudge: None }, start, dir);
+    // Which leads it can be, with the place of the lowest contact and the probability of each
+    let mut could_be: Vec<(&Layout, f64, f64)> = LAYOUTS
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.markers().is_empty() && (found.is_some() || (l.top() - 7.5 - beyond_mm).abs() < 0.1))
+        .map(|(i, l)| match &found {
+            Some(m) => (l, m.shifts[i], m.prob[i]),
+            None => (l, 0.0, if lead_type_id == 0 || l.markers().len() as u32 == lead_type_id { 1.0 } else { 0.0 }),
+        })
+        .collect();
+    let most = could_be.iter().map(|c| c.2).fold(0.0, f64::max);
+    could_be.retain(|c| c.2 > 0.02 * most);
     let seen = {
-        let start: [f64; 3] = std::array::from_fn(|k| tip[k] - beyond_mm * dir[k]);
-        lead_model::identify(ct_vol, &Mapping { matrix: mni_to_ct, warp: None, nudge: None }, start, dir)
+        found
             .filter(|m| m.prob[m.best] >= 0.5 && m.r2 >= 0.97 && (LAYOUTS[m.best].top() - 7.5 - beyond_mm).abs() < 0.1)
             .map(|m| (&LAYOUTS[m.best], m.shift_mm))
             .filter(|(lay, _)| !lay.markers().is_empty())
@@ -2682,48 +2694,68 @@ fn estimate_gantry_forward_bayesian(
         }
     }
 
-    // Markers above clearly visible contacts: replace the slice-based reading by the joint fit, which follows a bent
-    // lead and the real extent of the markers.
-    let joint = if !lock_marker_dist
-        && (is_extended_hu && has_distinct_contacts && is_dual_marker || seen.is_some())
-    {
-        let at = |o: [f64; 3]| {
-            map_mni_to_ct_world(mni_to_ct, warp_field, nudge, tip[0] + o[0], tip[1] + o[1], tip[2] + o[2])
+    // The slice-based reading above is quick but assumes a straight, well placed lead. The fit of the whole lead tip
+    // does not. When the model is unclear, every model that can be is fitted and counts by how well it explains the scan.
+    let joint = if lock_marker_dist {
+        None
+    } else {
+        let at = |s: f64, o: [f64; 3]| {
+            let p: [f64; 3] = std::array::from_fn(|k| start[k] + s * dir[k] + o[k]);
+            map_mni_to_ct_world(mni_to_ct, warp_field, nudge, p[0], p[1], p[2])
         };
-        let s0 = match &seen {
-            Some((_, shift)) if beyond_mm == 0.0 => *shift,
-            Some(_) => 0.0, // the tip was already moved
-            None => 0.5 * (s_c0_bot + s_c3_top) - 3.75,
-        };
-        let (o, p) = (at([0.0; 3]), at(dir.map(|x| x * s0)));
         let axis = |a: [f64; 3]| {
-            let q = at(a);
+            let (o, q) = (at(beyond_mm, [0.0; 3]), at(beyond_mm, a));
             let e = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
             let l = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt().max(1e-9);
             e.map(|x| x / l)
         };
-        let frame = |tip: [f64; 3]| Frame { tip, d: axis(dir), u: axis(u0), v: axis(v0) };
-        let one_marker = seen.as_ref().and_then(|(lay, _)| match lay.markers() {
-            [(lo, hi)] => Some((lay, *lo, *hi)),
-            _ => None,
-        });
-        if let Some((lay, lo, hi)) = one_marker {
-            let lead = Tip {
-                levels: lay.split_levels(),
-                pitch: lay.pitch(),
-                center: 0.5 * (lo + hi),
-                len: hi - lo,
-                half_deg: 70.0,
-            };
-            fit_lead(ct_vol, &frame(at(dir.map(|x| x * (s0 - beyond_mm)))), &lead)
-        } else {
-            fit_markers(ct_vol, &frame(p), Markers::SenSight, is_clipped_12bit.then_some(clip_hu))
+        let fits: Vec<(LeadFit, f64)> = could_be
+            .iter()
+            .filter_map(|(lay, shift, prob)| {
+                let marks = lay.markers();
+                // Two markers: the lower one stands for segment b, a third of a turn on
+                let mark = |i: usize, (lo, hi): (f64, f64)| Mark {
+                    center: 0.5 * (lo + hi),
+                    len: hi - lo,
+                    turn_deg: if i + 1 < marks.len() { DISTAL_STEP_DEG } else { 0.0 },
+                    half_deg: if marks.len() > 1 { 50.0 } else { 70.0 },
+                };
+                let lead = Tip {
+                    levels: lay.split_levels(),
+                    pitch: lay.pitch(),
+                    marks: marks.iter().enumerate().map(|(i, m)| mark(i, *m)).collect(),
+                };
+                let frame = Frame { tip: at(*shift, [0.0; 3]), d: axis(dir), u: axis(u0), v: axis(v0) };
+                fit_lead(ct_vol, &frame, &lead).map(|f| (f, *prob))
+            })
+            .collect();
+        let best = fits.iter().map(|f| f.0.misfit).fold(f64::INFINITY, f64::min);
+        let weight = |f: &(LeadFit, f64)| f.1 * (-0.5 * (f.0.misfit - best) / f.0.slack).exp();
+        let total: f64 = fits.iter().map(weight).sum();
+        let mut post = vec![0.0; 360];
+        for f in &fits {
+            post.iter_mut().zip(&f.0.posterior).for_each(|(p, q)| *p += weight(f) / total * q);
         }
-    } else {
-        None
+        fits.into_iter()
+            .max_by(|a, b| weight(a).total_cmp(&weight(b)))
+            .map(|(f, _)| LeadFit { angle_deg: middle(&post), posterior: post, ..f })
+            .map(|f| {
+                // The fit is unsure and the slice-based reading explains the scan better: take that direction, but let
+                // the fit's doubt count for a quarter
+                let near = |i: usize| wrap_deg_180(i as f64 - 180.0 - f.angle_deg).abs() <= 20.0;
+                let sure = (0..360).filter(|&i| near(i)).map(|i| f.posterior[i]).sum::<f64>() >= 0.5;
+                if sure || f.r2 >= chosen_3d.r2_best {
+                    return f;
+                }
+                let sum: f64 = log_p.iter().map(|l| (l - max_log_p).exp()).sum();
+                let posterior: Vec<f64> = (0..360)
+                    .map(|i| 0.75 * (log_p[i] - max_log_p).exp() / sum + 0.25 * f.posterior[i])
+                    .collect();
+                LeadFit { angle_deg: middle(&posterior), posterior, r2: chosen_3d.r2_best, ..f }
+            })
     };
     if let Some(j) = &joint {
-        marker_disagreement_deg = j.disagreement_deg;
+        marker_disagreement_deg = 0.0;
         max_log_p = 0.0;
         for i in 0..360 {
             log_p[i] = j.posterior[i].max(1e-30).ln();
@@ -2791,12 +2823,14 @@ fn estimate_gantry_forward_bayesian(
     // In simulated scans with known rotation the error is about a quarter of the disagreement. Above 30 degrees such
     // scans are rare: there the marker model itself fits poorly, so the disagreement counts more, up to half of it.
     let doubt = 0.25 + 0.25 * ((marker_disagreement_deg - 30.0) / 30.0).clamp(0.0, 1.0);
+    // Leads lying almost in the slice plane, with streaks the fit cannot explain: on simulated scans above 80 degrees
+    // about 1 in 5 was more than 20 degrees off, some by a third of a turn. Clean scans are not affected.
+    let flat = joint.as_ref().map_or(0.0, |j| {
+        ((polar_angle_deg - 76.0) / 5.0).clamp(0.0, 1.0) * ((1.0 - j.r2) / 0.03).clamp(0.0, 1.0)
+    });
     let sigma_sys_deg = if joint.is_some() {
-        // Measured error with bent leads and marker outlines the fit does not know: 7 degrees on simulated scans, 10 on
-        // artificial lead tips added to a real scan, and hardly more when the markers disagree when read alone.
-        // Beyond 40 degrees something is wrong with the scan.
-        let doubt = 0.10 + 0.25 * ((marker_disagreement_deg - 40.0) / 50.0).clamp(0.0, 1.0);
-        9.5f64.hypot(nyquist_alias_deg).hypot(doubt * marker_disagreement_deg)
+        // About the error measured on artificial lead tips added to a real scan; on simulated scans it is smaller
+        9.5f64.hypot(nyquist_alias_deg).hypot(11.0 * flat)
     } else {
         sigma_sys_deg.hypot(doubt * marker_disagreement_deg)
     };
@@ -2815,7 +2849,7 @@ fn estimate_gantry_forward_bayesian(
         cal_sum += acc;
     }
     for v in post_cal.iter_mut() {
-        *v /= cal_sum.max(1e-18);
+        *v = *v / cal_sum.max(1e-18) * (1.0 - 0.1 * flat) + 0.1 * flat / 360.0;
     }
 
     // Calibrated Bayesian Posterior Metrics:

@@ -3676,9 +3676,9 @@ function render({ model, el }) {
       const METHOD_INFO = {
         gantry_forward_rust: {
           title: "3D Gantry Forward-CT + Bayesian Multi-Level",
-          needs: "Post-op CT (12-bit or 16-bit Extended-HU) + reconstructed lead trajectory; models steep θ_CT up to ~78°.",
-          accuracy: "±3–9° (self-calibrated ring 3D PSF + oblique tilt-shear cancellation)",
-          ambiguity: "Calibrated Mardia-Jupp posterior integrating m=1 marker(s), gantry Radon streak & m=3 segmented trifoil.",
+          needs: "Post-op CT (12-bit or 16-bit Extended-HU) + reconstructed lead trajectory; works at any lead tilt (tested from 5° to 88°).",
+          accuracy: "usually within 5° on simulated scans; errors above 20° do occur with strong streaks",
+          ambiguity: "resolved by one Bayesian fit of wire, contacts, marker and metal streaks.",
         },
         template_ncc_rust: {
           title: "3D Template-NCC (Marker + Streak Model)",

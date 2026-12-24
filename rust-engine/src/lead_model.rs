@@ -78,6 +78,8 @@ pub struct ModelMatch {
     pub r2: f64,
     /// Where the lowest contact starts, measured from the given tip.
     pub shift_mm: f64,
+    /// The same for every layout.
+    pub shifts: [f64; LAYOUTS.len()],
     /// Contact pitch measured without assuming a model; 0 when the contacts cannot be told apart.
     pub pitch_mm: f64,
     /// The scan cuts off bright metal, so contacts and markers are harder to see.
@@ -410,6 +412,7 @@ pub fn identify(ct: &Volume, map: &Mapping, tip: [f64; 3], dir: [f64; 3]) -> Opt
         best,
         r2: 1.0 - f.sse / tot.max(1e-12),
         shift_mm: f.shift,
+        shifts: std::array::from_fn(|i| fits[i].shift),
         pitch_mm: pitch(&y, f.shift),
         clipped: flat > 60,
         profile,

@@ -1,4 +1,4 @@
-//! Rotation of a lead with one orientation marker, from the whole lead tip at once.
+//! Rotation of a directional lead, with one orientation marker or two, from the whole lead tip at once.
 //!
 //! Wire, contacts and marker are laid along a cubic curve, blurred as the scanner blurs them and compared with the
 //! original voxels. Dense metal also swallows so much of the beam that rays through it read too low, which leaves the
@@ -6,16 +6,25 @@
 //! shortfall of every ray is reconstructed the way the scanner does it. The bare wire, which casts no streaks, ties
 //! down blur and curve. Voxels at the top of the brightness scale only say "at least this bright".
 
-use crate::marker_fit::{Frame, MarkerFit};
 use crate::volume::{transform_pt, Volume};
 use std::f64::consts::{PI, TAU};
 
 /// curve u 0..3 and v 0..3, slide, ln sxy, ln sz, wire, wire slope, contact, marker, background, shortfall and the
-/// amount of metal where it starts, radius of the metal
-const NP: usize = 19;
+/// amount of metal where it starts, radius of the metal, taper of the lower and the upper marker,
+/// metal of a split contact against a ring
+const NP: usize = 22;
 type P = [f64; NP];
-const PRIOR: [(usize, f64, f64); 6] =
-    [(2, 0.0, 0.4), (3, 0.0, 0.3), (6, 0.0, 0.4), (7, 0.0, 0.3), (8, 0.0, 0.35), (18, 0.5, 0.15)];
+const PRIOR: [(usize, f64, f64); 9] = [
+    (2, 0.0, 0.4),
+    (3, 0.0, 0.3),
+    (6, 0.0, 0.4),
+    (7, 0.0, 0.3),
+    (8, 0.0, 0.35),
+    (18, 0.5, 0.15),
+    (19, 0.0, 0.7),
+    (20, 0.0, 0.7),
+    (21, 1.0, 0.2),
+];
 const VIEWS: usize = 30;
 const RAYS: usize = 96;
 const RAY_MM: f64 = 0.25;
@@ -24,19 +33,49 @@ const BEFORE: f64 = 0.4;
 const WIRE_R: f64 = 0.3;
 const NOISE_HU: f64 = 60.0;
 const RADIUS: f64 = 2.8;
-/// How much of the cost says nothing about the rotation, given the share of the brightness left unexplained. On 180
-/// simulated scans with streaks and known rotation this claims a little less certainty than was right.
+/// How much of the cost says nothing about the rotation, given the share of the brightness left unexplained. Set so that
+/// the claimed certainty stays at or below what was right on 378 simulated scans with streaks (95% claimed, 97% right)
+/// and on the leads of two real scans turned to known rotations (83% claimed, 92% right).
 fn allowance(unexplained: f64) -> f64 {
-    (3.0 + 600.0 * unexplained).min(45.0)
+    (3.0 + 600.0 * unexplained).min(20.0)
 }
 
-/// Contacts as (directional?) from the lowest up, their pitch, and the marker as centre, length and half width.
+/// Manual: seen from the proximal end the segments run counterclockwise, upper marker = segment a, lower = segment b.
+pub const DISTAL_STEP_DEG: f64 = 120.0;
+
+/// Lead frame in CT world millimetres, s = 0 at the lower edge of the lowest contact, d pointing up the lead.
+pub struct Frame {
+    pub tip: [f64; 3],
+    pub d: [f64; 3],
+    pub u: [f64; 3],
+    pub v: [f64; 3],
+}
+
+/// Contacts as (directional?) from the lowest up, their pitch, and the markers from the lowest up.
 pub struct Tip {
     pub levels: Vec<bool>,
     pub pitch: f64,
+    pub marks: Vec<Mark>,
+}
+
+/// Centre and length along the lead, middle of the band relative to segment a, half its width.
+#[derive(Clone, Copy)]
+pub struct Mark {
     pub center: f64,
     pub len: f64,
+    pub turn_deg: f64,
     pub half_deg: f64,
+}
+
+impl Tip {
+    /// Lower edge of the lowest marker and upper edge of the highest.
+    fn span(&self) -> (f64, f64) {
+        let ends = |f: fn(&Mark) -> f64| self.marks.iter().map(f);
+        (
+            ends(|m| m.center - 0.5 * m.len).fold(f64::INFINITY, f64::min),
+            ends(|m| m.center + 0.5 * m.len).fold(0.0, f64::max),
+        )
+    }
 }
 
 struct Slice {
@@ -108,15 +147,22 @@ impl Scene<'_> {
                     if dir && k % 4 == 2 {
                         continue; // the gaps lie opposite the segments
                     }
-                    add(s, p[18], k as f64 * TAU / 12.0 + if dir { ang } else { 0.0 }, p[13] / 24.0, true);
+                    let share = if dir { p[21] * 4.0 / 3.0 } else { 1.0 };
+                    add(s, p[18], k as f64 * TAU / 12.0 + if dir { ang } else { 0.0 }, p[13] * share / 24.0, true);
                 }
             }
         }
-        for i in 0..5 {
-            for k in 0..8 {
-                let a = ang + ((k as f64 + 0.5) / 4.0 - 1.0) * self.tip.half_deg.to_radians();
-                let s = self.tip.center + ((i as f64 + 0.5) / 5.0 - 0.5) * self.tip.len;
-                add(s, p[18], a, p[14] * self.tip.len / 40.0, true);
+        let two = self.tip.marks.len() > 1;
+        for (m, mark) in self.tip.marks.iter().enumerate() {
+            for i in 0..5 {
+                let z = (i as f64 + 0.5) / 2.5 - 1.0;
+                // The markers of a SenSight lead are triangles, but which way each points on the CT is left open
+                let wide = if two { 1.0 + p[19 + m] * z } else { 1.0 };
+                for k in 0..8 {
+                    let off = ((k as f64 + 0.5) / 4.0 - 1.0) * mark.half_deg * wide;
+                    let a = ang + (mark.turn_deg + off).to_radians();
+                    add(mark.center + 0.5 * z * mark.len, p[18], a, p[14] * mark.len * wide / 40.0, true);
+                }
             }
         }
         out
@@ -218,12 +264,12 @@ struct State {
 }
 
 const FD: P = [
-    0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 10.0, 10.0, 10.0, 10.0, 2.0, 3.0, 0.05, 0.01,
+    0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 10.0, 10.0, 10.0, 10.0, 2.0, 3.0, 0.05, 0.01, 0.05, 0.05, 0.02,
 ];
 
 fn bounds() -> (P, P) {
     let (mut lo, mut hi) = ([-2.0; NP], [2.0; NP]);
-    let rest: [(f64, f64); 11] = [
+    let rest: [(f64, f64); 14] = [
         (-0.8, 0.8),
         (0.3f64.ln(), 1.1f64.ln()),
         (0.25f64.ln(), 1.4f64.ln()),
@@ -235,6 +281,9 @@ fn bounds() -> (P, P) {
         (-4000.0, 0.0),
         (0.0, 40.0),
         (0.25, 0.7),
+        (-0.9, 0.9),
+        (-0.9, 0.9),
+        (0.4, 1.6),
     ];
     for (k, (a, b)) in rest.into_iter().enumerate() {
         lo[8 + k] = a;
@@ -258,6 +307,9 @@ impl Scene<'_> {
         let mut y = vec![];
         (0..NP)
             .map(|k| {
+                if (k == 19 || k == 20) && self.tip.marks.len() < 2 {
+                    return vec![0.0; s.y.len()];
+                }
                 let mut q = s.p;
                 let h = if q[k] + FD[k] > hi[k] { -FD[k] } else { FD[k] };
                 q[k] += h;
@@ -348,9 +400,36 @@ fn solve(a: &[f64; NP * NP], b: &[f64; NP]) -> Option<[f64; NP]> {
     Some(x)
 }
 
+/// The middle of the most likely range of rotations rather than the highest point.
+pub fn middle(post: &[f64]) -> f64 {
+    let near = |i: usize, d: i32| post[(i as i32 + d).rem_euclid(360) as usize];
+    let around = |i: usize| (-20i32..=20).map(|d| near(i, d)).sum::<f64>();
+    let peak = (0..360).max_by(|&a, &b| around(a).total_cmp(&around(b))).unwrap_or(0);
+    let (mut c, mut s) = (0.0, 0.0);
+    for d in -45i32..=45 {
+        let (a, b) = (d as f64).to_radians().sin_cos();
+        c += near(peak, d) * b;
+        s += near(peak, d) * a;
+    }
+    (peak as f64 + s.atan2(c).to_degrees()).rem_euclid(360.0) - 180.0
+}
+
+pub struct LeadFit {
+    pub angle_deg: f64,
+    /// Over -180..179 degrees, summing to 1.
+    pub posterior: Vec<f64>,
+    /// Cost per voxel, and how much of it says nothing.
+    pub misfit: f64,
+    pub slack: f64,
+    pub center_s: f64,
+    pub r2: f64,
+    /// Furthest distance of the fitted centreline from its chord, in mm.
+    pub bend_mm: f64,
+}
+
 /// `f.tip` is the lower edge of the lowest contact.
-pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<MarkerFit> {
-    let top = tip.center + 0.5 * tip.len;
+pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<LeadFit> {
+    let (bottom, top) = tip.span();
     let half = 0.5 * (top + 16.0);
     let mid: [f64; 3] = std::array::from_fn(|k| f.tip[k] + (half - 2.5) * f.d[k]);
     let vc = transform_pt(&ct.inv_affine, mid[0], mid[1], mid[2]);
@@ -368,7 +447,7 @@ pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<MarkerFit> {
     let org = transform_pt(&ct.inv_affine, f.tip[0], f.tip[1], f.tip[2]);
     let fv = Frame { tip: [0.0; 3], d: turn(&f.d), u: turn(&f.u), v: turn(&f.v) };
     // Near the contacts the streaks are strongest and say least about the marker
-    let edge = tip.center - 0.5 * tip.len - 2.3;
+    let edge = bottom - 2.3;
     let (mut x, mut v, mut w, mut slices) = (vec![], vec![], vec![], vec![]);
     for k in range(2) {
         let z = (k as f64 - org[2]) * vsp[2];
@@ -411,7 +490,7 @@ pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<MarkerFit> {
         views: (0..VIEWS).map(|i| (i as f64 * PI / VIEWS as f64).sin_cos()).collect(),
     };
     let mut p0 = [0.0; NP];
-    let start = [0.6f64.ln(), (0.55 * vsp[2]).clamp(0.3, 0.9).ln(), 800.0, 0.0, 1500.0, 1200.0, 30.0, -20.0, 1.5, 0.5];
+    let start = [0.6f64.ln(), (0.55 * vsp[2]).clamp(0.3, 0.9).ln(), 800.0, 0.0, 1500.0, 1200.0, 30.0, -20.0, 1.5, 0.5, 0.0, 0.0, 1.0];
     p0[9..].copy_from_slice(&start);
 
     // Solve fully at six rotations, then walk between them with the slopes found there
@@ -491,19 +570,7 @@ pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<MarkerFit> {
         .collect();
     let sum: f64 = post.iter().sum();
     post.iter_mut().for_each(|p| *p /= sum);
-    // The middle of the likely range rather than its highest point
-    let peak = (0..360usize)
-        .map(|i| (i, (-20i32..=20).map(|d| post[(i as i32 + d).rem_euclid(360) as usize]).sum::<f64>()))
-        .max_by(|a, b| a.1.total_cmp(&b.1))?
-        .0;
-    let (mut c, mut sn) = (0.0, 0.0);
-    for d in -45i32..=45 {
-        let q = post[(peak as i32 + d).rem_euclid(360) as usize];
-        let (a, b) = (d as f64).to_radians().sin_cos();
-        c += q * b;
-        sn += q * a;
-    }
-    let angle = (peak as f64 - 180.0 + sn.atan2(c).to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+    let angle = middle(&post);
 
     let curve = |t: f64, o: usize| {
         let q = (t - 12.0) / 14.0;
@@ -516,13 +583,12 @@ pub fn fit_lead(ct: &Volume, f: &Frame, tip: &Tip) -> Option<MarkerFit> {
             e(0).hypot(e(4))
         })
         .fold(0.0, f64::max);
-    Some(MarkerFit {
+    Some(LeadFit {
         angle_deg: angle,
         posterior: post,
-        prox_deg: angle,
-        dist_deg: angle,
-        disagreement_deg: 0.0,
-        center_s: tip.center + s.p[8],
+        misfit: low / sc.v.len() as f64,
+        slack: slack / sc.v.len() as f64,
+        center_s: 0.5 * (bottom + top) + s.p[8],
         r2,
         bend_mm,
     })

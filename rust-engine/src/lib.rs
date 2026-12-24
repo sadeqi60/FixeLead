@@ -8,6 +8,7 @@ pub mod cerebnet;
 pub mod elastix;
 pub mod fireants;
 pub mod leads;
+pub mod lead_fit;
 pub mod lead_model;
 pub mod marker_fit;
 pub mod native;

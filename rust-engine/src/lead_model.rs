@@ -59,6 +59,15 @@ impl Layout {
     pub fn markers(&self) -> &'static [(f64, f64)] {
         self.markers
     }
+
+    pub fn pitch(&self) -> f64 {
+        self.pitch
+    }
+
+    /// Whether each contact is split into segments, from the lowest up.
+    pub fn split_levels(&self) -> Vec<bool> {
+        (0..self.levels).map(|i| self.segmented >> i & 1 == 1).collect()
+    }
 }
 
 pub struct ModelMatch {

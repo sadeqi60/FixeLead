@@ -8,6 +8,8 @@ pub mod cerebnet;
 pub mod elastix;
 pub mod fireants;
 pub mod leads;
+pub mod lead_model;
+pub mod marker_fit;
 pub mod native;
 pub mod orientation;
 pub mod rigid_affine;
@@ -891,6 +893,33 @@ pub unsafe extern "C" fn reconstruct_leads_rust(
         s.out_f64 = out;
         s.out_f32 = r.points;
     })
+}
+
+/// Compare the metal along a lead with every known model. Returns 0 when there is no lead to read. The f64 output holds
+/// the best layout, share explained, shift of the lowest contact, contact pitch, clipped flag, then one probability per
+/// layout; the f32 output holds position, measured and fitted brightness.
+///
+/// # Safety
+/// `mni_to_ct_ptr` must point to 16 readable values.
+#[no_mangle]
+pub unsafe extern "C" fn identify_lead_rust(
+    ct: u32, mni_to_ct_ptr: *const f64, tip_x: f64, tip_y: f64, tip_z: f64, ring_deg: f64, arc_deg: f64,
+) -> u32 {
+    let (warp, nudge) = take_warp();
+    let m = to_mat16(slice_f64(mni_to_ct_ptr, 16));
+    let map = Mapping { matrix: &m, warp: warp.as_ref(), nudge: nudge.as_ref() };
+    let (dir, _, _) = orientation::lead_orthonormal_basis(ring_deg, arc_deg);
+    let Some(r) = lead_model::identify(&vol(ct), &map, [tip_x, tip_y, tip_z], dir) else {
+        return 0;
+    };
+    let mut out = vec![r.best as f64, r.r2, r.shift_mm, r.pitch_mm, f64::from(u8::from(r.clipped))];
+    out.extend(r.prob);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.out_f64 = out;
+        s.out_f32 = r.profile.iter().flatten().map(|v| *v as f32).collect();
+    });
+    1
 }
 
 /// Fast Rust Directional Lead Orientation Solver

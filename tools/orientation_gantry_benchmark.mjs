@@ -112,6 +112,7 @@ function synthesizePhysicalLeadCT({
   isExtendedHu = true,
   isDualSenSight = false,
   noiseStdHu = 55,
+  bendMm = 0, // sideways drift 16 mm above the contacts
   seed = 1,
 }) {
   // Choose (ringDeg, arcDeg) producing the requested polar angle theta_CT to the CT Z-axis
@@ -150,7 +151,8 @@ function synthesizePhysicalLeadCT({
         const z = oz + iz * 0.5 * sz;
         const vx = x - tip[0], vy = y - tip[1], vz = z - tip[2];
         const s = vx * dir[0] + vy * dir[1] + vz * dir[2];
-        const u = vx * u0[0] + vy * u0[1] + vz * u0[2];
+        const bend = s > 5 ? bendMm * ((s - 5) / 16) ** 2 : 0;
+        const u = vx * u0[0] + vy * u0[1] + vz * u0[2] - bend;
         const v = vx * v0[0] + vy * v0[1] + vz * v0[2];
         const r = Math.hypot(u, v);
         const th = Math.atan2(v, u);
@@ -282,6 +284,7 @@ for (const scenario of [
   { label: "A. 16-bit Extended-HU Thin-Slice (0.49×0.49×1.0mm) — Single C-Marker (Cartesia)", isExtendedHu: true, isDualSenSight: false, spacing: [0.488, 0.488, 1.0], noiseStdHu: 55 },
   { label: "B. 16-bit Extended-HU Thin-Slice (0.49×0.49×1.0mm) — Dual 120° Marker (SenSight, Auto-Detect)", isExtendedHu: true, isDualSenSight: true, spacing: [0.488, 0.488, 1.0], noiseStdHu: 55, forceCartesiaModel: true },
   { label: "C. 12-bit Clipped-HU (3,071 HU max, 0.50×0.50×1.0mm) — Single C-Marker + Oblique Tilt Streak", isExtendedHu: false, isDualSenSight: false, spacing: [0.5, 0.5, 1.0], noiseStdHu: 32 },
+  { label: "B2. 16-bit Extended-HU (0.49×0.49×1.0mm) — Dual 120° Marker (SenSight) on a lead bent by 1.5 mm", isExtendedHu: true, isDualSenSight: true, spacing: [0.488, 0.488, 1.0], noiseStdHu: 55, bendMm: 1.5 },
   { label: "C2. 12-bit Clipped-HU (0.50×0.50×1.0mm) — Dual 120° Marker (SenSight)", isExtendedHu: false, isDualSenSight: true, spacing: [0.5, 0.5, 1.0], noiseStdHu: 32 },
 ]) {
   console.log(`\n--- ${scenario.label} ---`);
@@ -304,6 +307,7 @@ for (const scenario of [
         isExtendedHu: scenario.isExtendedHu,
         isDualSenSight: scenario.isDualSenSight,
         noiseStdHu: scenario.noiseStdHu,
+        bendMm: scenario.bendMm,
         seed: theta * 31 + ai * 7 + 1,
       });
       if (scenario.forceCartesiaModel) {

@@ -26,7 +26,7 @@ export const ORIENT_METHOD_IDS = {
 export async function initRustWasm() {
   if (engine) return engine;
   loading ||= (async () => {
-    const resp = await fetch(new URL("./fixelead_engine.wasm?v=23", import.meta.url));
+    const resp = await fetch(new URL("./fixelead_engine.wasm?v=25", import.meta.url));
     if (!resp.ok) throw new Error(`Failed to fetch Rust WASM engine (${resp.status})`);
     const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), {});
     engine = instance.exports;
@@ -235,6 +235,30 @@ export function reconstructLeads(postVol, preVol, mniToPost, mniToPre, { isCT, t
   };
 }
 
+/** Lead models the CT is compared with, in the order of the Rust table. */
+const LEAD_LAYOUTS = [
+  "Medtronic SenSight B33005 (1-3-3-1)", "Medtronic SenSight B33015 (1-3-3-1)", "Boston Vercise Cartesia (1-3-3-1)",
+  "Boston Vercise Cartesia X (3-3-3-3-3-1)", "Boston Vercise Cartesia HX (3-3-3-3-1-1-1-1)", "Abbott Infinity 6172 (1-3-3-1)",
+  "Abbott Infinity 6173 (1-3-3-1)", "Boston Vercise (8 rings)", "Medtronic 3389 (Ring 1-1-1-1)", "Medtronic 3387 (Ring 1-1-1-1)",
+  "Abbott ActiveTip 6146-6149 (Ring 1-1-1-1)", "Abbott ActiveTip 6142-6145 (Ring 1-1-1-1)",
+];
+
+/** Reads the lead model from the metal pattern along the lead on a CT; null when there is no lead to read. */
+export function identifyLead(ctVol, mniToCt, lead, warpField, warpNudge) {
+  ready();
+  const h = volumeHandle(ctVol);
+  setWarp(warpField, warpNudge);
+  if (!withArrays([mat(mniToCt)], (m) => engine.identify_lead_rust(h, m, ...lead.tip, lead.ringDeg, lead.arcDeg))) return null;
+  const [best, r2, shiftMm, pitchMm, clipped, ...prob] = outF64();
+  const ranked = LEAD_LAYOUTS.map((model, i) => ({ model, prob: prob[i] })).sort((a, b) => b.prob - a.prob);
+  const brands = {};
+  for (const m of ranked) {
+    const brand = m.model.split(" ")[0];
+    brands[brand] = (brands[brand] || 0) + m.prob;
+  }
+  return { model: LEAD_LAYOUTS[best], prob: prob[best], ranked, brands, r2, shiftMm, pitchMm, clipped: clipped === 1, profile: outF32() };
+}
+
 function leadTypeOf(model) {
   if (model.includes("SenSight")) return 2;
   return model.includes("Cartesia") || model.includes("Infinity") ? 1 : 0;
@@ -242,7 +266,7 @@ function leadTypeOf(model) {
 
 export function estimateOrientation(ctVol, mniToCt, lead, markerDist, method, warpField, warpNudge, options = {}) {
   ready();
-  const type = Number.isInteger(options.leadTypeId) ? options.leadTypeId : leadTypeOf(String(lead.model ?? ""));
+  const type = (Number.isInteger(options.leadTypeId) ? options.leadTypeId : leadTypeOf(String(lead.model ?? ""))) | ((options.beyondMm || 0) << 4);
   const id = (ORIENT_METHOD_IDS[method] ?? 4) | ((type & 0xff) << 8) | (options.lockMarkerDist ? 1 << 16 : 0);
   const h = volumeHandle(ctVol);
   setWarp(warpField, warpNudge);

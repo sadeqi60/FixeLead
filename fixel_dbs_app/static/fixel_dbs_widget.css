@@ -1117,6 +1117,11 @@
   color: var(--text);
 }
 
+.fdbs-lead-match {
+  display: block;
+  width: 100%;
+  height: auto;
+}
 .fdbs-orient-pills {
   display: flex;
   flex-wrap: wrap;

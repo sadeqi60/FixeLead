@@ -14,6 +14,7 @@
 
 import {
   estimateOrientation,
+  identifyLead,
   initRustWasm,
   isRustWasmReady,
   reconstructLeads,
@@ -1363,8 +1364,14 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
 // ---- Stage 6: Directional DBS Lead Orientation Estimation (CT DiODe v2, CT COM, Dual-Plane X-Ray) ----
 export const LEAD_MARKER_SPECS = {
   "Boston Vercise Cartesia (1-3-3-1)": { directional: true, markerDistMm: 10.75, dualMarker: false, label: "Radiopaque C-band (10.75 mm from tip, aligned to C1a/C2a)" },
-  "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 10.5, dualMarker: false, label: "Radiopaque B-marker (10.5 mm from tip, aligned to Seg A)" },
+  "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 9.75, dualMarker: false, label: "Radiopaque marker (9.75 mm from tip, aligned to Seg A)" },
   "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 13.4, dualMarker: true, triangles: [{ distMm: 11.9, angleDeg: 120 }, { distMm: 14.9, angleDeg: 0 }], label: "Dual triangular markers (11.9 mm Seg B +120° & 14.9 mm Seg A 0°)" },
+  // beyondMm: how much longer the contact array is than the 7.5 mm of the leads above
+  "Medtronic SenSight B33015 (1-3-3-1)": { directional: true, markerDistMm: 16.4, dualMarker: true, beyondMm: 3, triangles: [{ distMm: 14.9, angleDeg: 120 }, { distMm: 17.9, angleDeg: 0 }], label: "Dual triangular markers (14.9 mm Seg B +120° & 17.9 mm Seg A 0°)" },
+  "Abbott Infinity 6173 (1-3-3-1)": { directional: true, markerDistMm: 12.75, dualMarker: false, beyondMm: 3, label: "Radiopaque marker (12.75 mm from tip, aligned to Seg A)" },
+  "Boston Vercise Cartesia X (3-3-3-3-3-1)": { directional: true, markerDistMm: 14.9, dualMarker: false, beyondMm: 4, label: "Radiopaque C-band (14.9 mm from tip, aligned to Seg A)" },
+  "Boston Vercise Cartesia HX (3-3-3-3-1-1-1-1)": { directional: true, markerDistMm: 18.9, dualMarker: false, beyondMm: 8, label: "Radiopaque C-band (18.9 mm from tip, aligned to Seg A)" },
+  "Boston Vercise (8 rings)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
   "Medtronic 3389 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
   "Medtronic 3387 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, dualMarker: false, label: "Omnidirectional ring lead (no orientation marker)" },
 };
@@ -1412,7 +1419,18 @@ export function estimateLeadOrientationCT(ctVol, mniToCtMat, lead, options = {})
   const spec = LEAD_MARKER_SPECS[lead.model] || LEAD_MARKER_SPECS["Medtronic SenSight B33005 (1-3-3-1)"];
   const method = options.method || "gantry_forward_rust"; // "gantry_forward_rust" | "template_ncc_rust" | "diode_v3_rust" | "diode_v2" | "com"
   const markerDist = Number.isFinite(options.markerDistMm) ? options.markerDistMm : (spec.markerDistMm || 10.75);
-  return estimateOrientation(ctVol, mniToCtMat, lead, markerDist, method, options.warpField || null, options.warpNudge || null, options);
+  return estimateOrientation(ctVol, mniToCtMat, lead, markerDist, method, options.warpField || null, options.warpNudge || null, { beyondMm: spec.beyondMm, ...options });
+}
+
+/**
+ * Which lead is it? Compares the contacts and markers seen on a post-op CT with every known model. `sure` is false when
+ * the match is too weak to act on; `beyondList` marks a model that the app can name but not draw.
+ */
+export function identifyLeadModel(ctVol, mniToCtMat, lead, warpField = null, warpNudge = null) {
+  const r = identifyLead(ctVol, mniToCtMat, lead, warpField, warpNudge);
+  if (!r) return null;
+  const brand = Object.entries(r.brands).sort((a, b) => b[1] - a[1])[0];
+  return { ...r, brand: brand[0], brandProb: brand[1], sure: r.prob >= 0.8 && r.r2 >= 0.97, beyondList: !LEAD_MARKER_SPECS[r.model] };
 }
 
 // Dual-Plane Fluoroscopy / X-Ray (AP + Lateral) Trigonometric Orientation Solver

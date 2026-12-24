@@ -10,6 +10,7 @@ import {
   estimateLeadOrientationCT,
   estimateOrientationFromXray,
   generateSyntheticNativeCase,
+  identifyLeadModel,
   LEAD_MARKER_SPECS,
   mat4Identity,
   mat4Mul,
@@ -34,6 +35,11 @@ const LEAD_MODELS = {
   "Boston Vercise Cartesia (1-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
   "Abbott Infinity 6172 (1-3-3-1)": { radius: 0.645, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
   "Medtronic SenSight B33005 (1-3-3-1)": { radius: 0.68, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Medtronic SenSight B33015 (1-3-3-1)": { radius: 0.68, contactLen: 1.5, spacing: 3.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Abbott Infinity 6173 (1-3-3-1)": { radius: 0.645, contactLen: 1.5, spacing: 3.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Boston Vercise Cartesia X (3-3-3-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["seg", "seg", "seg", "seg", "seg", "ring"] },
+  "Boston Vercise Cartesia HX (3-3-3-3-1-1-1-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["seg", "seg", "seg", "seg", "ring", "ring", "ring", "ring"] },
+  "Boston Vercise (8 rings)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "ring", "ring", "ring", "ring", "ring", "ring", "ring"] },
   "Medtronic 3389 (Ring 1-1-1-1)": { radius: 0.635, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "ring", "ring", "ring"] },
   "Medtronic 3387 (Ring 1-1-1-1)": { radius: 0.635, contactLen: 1.5, spacing: 3.0, tipOffset: 0.75, levels: ["ring", "ring", "ring", "ring"] },
 };
@@ -290,6 +296,54 @@ function render({ model, el }) {
     results: { left: null, right: null },
     status: "Load a thin-slice Post-op CT for 3D Gantry Forward-CT + Bayesian detection, or choose Dual-Plane X-Ray / Manual.",
   };
+
+  // Lead model read from the post-op CT, per side
+  const leadMatch = { left: null, right: null };
+  const pct = (p) => (p > 0.995 ? "over 99%" : `${Math.round(p * 100)}%`);
+  const shortModel = (m) => m.replace(/ \((?!8).*\)$/, "");
+
+  /** Reads the model of one lead from the CT and uses it, unless the match is weak or the user chose a model. */
+  function matchLeadModel(ld) {
+    const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
+    const m = identifyLeadModel(patient.ctVol, mniToPost, ld, patient.postopWarpField || patient.warpField, patient.warpNudge);
+    leadMatch[ld.id] = m || { failed: true };
+    if (m?.sure && !m.beyondList && !ld.modelManual && ld.model !== m.model) {
+      ld.model = m.model;
+      normalizeActiveContacts(ld);
+    }
+    return m;
+  }
+
+  /** One plain sentence on what the CT says about this lead's model, or "" before it was read. */
+  function leadMatchText(ld) {
+    const m = leadMatch[ld.id];
+    if (!m) return "";
+    if (m.failed) return "The lead model could not be read from this CT.";
+    const second = m.ranked[1];
+    if (!m.sure) {
+      return m.r2 < 0.97
+        ? "The metal on the CT matches no known lead well. Check the lead position and choose the model yourself."
+        : `Not certain from the CT: ${shortModel(m.model)} (${pct(m.prob)}) or ${shortModel(second.model)} (${pct(second.prob)}). Choose the model in the Leads tab.`;
+    }
+    const read = `CT matches ${shortModel(m.model)} (${pct(m.prob)})`;
+    if (m.beyondList) return `${read}. The app cannot draw this lead yet, so ${shortModel(ld.model)} is shown.`;
+    return ld.model === m.model ? `${read}.` : `${read}, but ${shortModel(ld.model)} is chosen.`;
+  }
+
+  /** Metal along the lead as measured, over the pattern expected for the matched model. */
+  function leadMatchPlot(ld) {
+    const m = leadMatch[ld.id];
+    if (!m?.profile) return "";
+    const w = 300, h = 72, pts = [];
+    for (let i = 0; i < m.profile.length; i += 3) pts.push([m.profile[i] - m.shiftMm, m.profile[i + 1], m.profile[i + 2]]);
+    const top = Math.max(...pts.map((p) => Math.max(p[1], p[2]))) || 1;
+    const line = (k) => pts.map((p, i) => `${i ? "L" : "M"}${(((p[0] + 5) / 32) * w).toFixed(1)} ${(h - 4 - (p[k] / top) * (h - 8)).toFixed(1)}`).join("");
+    return `<svg class="fdbs-lead-match" viewBox="0 0 ${w} ${h}" role="img" aria-label="Metal along the lead, measured and expected">
+      <path d="${line(1)}" fill="none" stroke="currentColor" stroke-width="2.5" opacity="0.45"/>
+      <path d="${line(2)}" fill="none" stroke="#f59e0b" stroke-width="1.3"/>
+    </svg>
+    <div class="fdbs-legend"><span><i class="fdbs-key" style="background:currentColor;opacity:.45"></i>Metal on the CT, tip to shaft</span><span><i class="fdbs-key" style="background:#f59e0b"></i>${shortModel(m.model)}</span></div>`;
+  }
 
   let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
   leads.forEach(normalizeActiveContacts);
@@ -2959,6 +3013,10 @@ function render({ model, el }) {
         try {
           patient.ctVol = await parseMedicalImageFiles(fileList, (m) => setLog(m));
           if (patient.isDemo) for (const ld of leads) setLeadModel(ld, DEFAULT_LEAD);
+          for (const ld of leads) {
+            leadMatch[ld.id] = orientState.results[ld.id] = null;
+            ld.modelManual = false;
+          }
           patient.isDemo = false;
           patient.postopModality = detectPostopModality(patient.ctVol);
           setLog(`Loaded Post-op (${patient.postopModality.toUpperCase()}): <b>${patient.ctVol.name}</b> (${patient.ctVol.shape.join("×")}, ${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("×")} mm). Ready to run pipeline.`);
@@ -3156,10 +3214,22 @@ function render({ model, el }) {
           // Auto-run DiODe v2 directional orientation if Post-op CT is present
           if (patient.ctVol && patient.postopModality === "ct") {
             const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
-            const oParts = [];
+            const oParts = [], mParts = [];
+            for (const ld of leads) {
+              const fitted = patient.leadRes?.[ld.id];
+              if (!ld.enabled || !fitted) continue;
+              matchLeadModel(ld);
+              mParts.push(`${ld.id === "left" ? "L" : "R"}: ${leadMatchText(ld)}`);
+            }
+            if (mParts.length) lines.push(`<b>4. Lead model</b>: ${mParts.join(" ")}`);
             for (const ld of leads) {
               const ms = LEAD_MARKER_SPECS[ld.model];
-              if (!ld.enabled || !ms?.directional) continue;
+              if (!ld.enabled) continue;
+              if (!ms?.directional) {
+                orientState.results[ld.id] = null;
+                ld.rotDeg = 0;
+                continue;
+              }
               const ctOrientMethod = ["gantry_forward_rust", "template_ncc_rust", "diode_v3_rust", "diode_v2", "com"].includes(orientState.method)
                 ? orientState.method
                 : "gantry_forward_rust";
@@ -3173,9 +3243,9 @@ function render({ model, el }) {
               const uTag = oRes.uncertaintyDeg != null ? `±${oRes.uncertaintyDeg}°` : "";
               oParts.push(`${ld.id === "left" ? "L" : "R"}=${oRes.angleDeg > 0 ? "+" : ""}${oRes.angleDeg}° (${oRes.confidence}%${uTag ? `, ${uTag}` : ""})`);
             }
+            updateAll(true);
             if (oParts.length) {
-              updateAll(true);
-              lines.push(`<b>4. 3D Gantry Orientation</b>: ${oParts.join(", ")} — inspect in <b>Orient</b> tab`);
+              lines.push(`<b>5. 3D Gantry Orientation</b>: ${oParts.join(", ")} — inspect in <b>Orient</b> tab`);
             }
           }
           patient.statusLog = lines.join("<br/>");
@@ -3330,9 +3400,9 @@ function render({ model, el }) {
       }
       const ac = getActiveLeadCentroid(lead);
 
-      // Build visual electrode contact matrix (proximal C3 top -> distal C0 bottom)
+      // Build visual electrode contact matrix (top contact first, C0 last)
       const matrixRows = [];
-      for (let lvl = 3; lvl >= 0; lvl--) {
+      for (let lvl = spec.levels.length - 1; lvl >= 0; lvl--) {
         if (spec.levels[lvl] === "ring") {
           const cid = `C${lvl}`;
           matrixRows.push(
@@ -3489,6 +3559,8 @@ function render({ model, el }) {
         width: "100%",
         onChange: (val) => {
           lead.model = val;
+          lead.modelManual = true;
+          orientState.results[lead.id] = null; // read with the marker layout of the old model
           normalizeActiveContacts(lead);
           updateAll(true);
           renderSidebar();
@@ -3655,7 +3727,7 @@ function render({ model, el }) {
       cfgCard.innerHTML = `
         <div class="fdbs-card-title">
           <span>Lead orientation</span>
-          <span class="fdbs-status-pill">${mSpec.directional ? "1-3-3-1 marker" : "Ring lead"}</span>
+          <span class="fdbs-status-pill">${mSpec.directional ? "Directional lead" : "Ring lead"}</span>
         </div>
         <div class="fdbs-row" style="gap:8px;">
           ${leads.map((l, i) => {
@@ -3666,7 +3738,9 @@ function render({ model, el }) {
         <div class="fdbs-note">
           <b>${lead.model}</b> — ${mSpec.label}
         </div>
-        ${!mSpec.directional ? `<div class="fdbs-orient-warn">This lead is omnidirectional (ring contacts). Switch to a <b>1-3-3-1</b> directional lead in the <b>Leads</b> tab to steer segments.</div>` : ""}
+        ${leadMatch[lid] ? `<div class="${leadMatch[lid].sure && leadMatch[lid].model === lead.model ? "fdbs-note" : "fdbs-orient-warn"}">${leadMatchText(lead)}</div>${leadMatchPlot(lead)}` : ""}
+        ${hasCT && patient.mniToNativeMriMat ? `<button class="fdbs-btn" id="o-match" style="width:100%;">Detect lead model, then rotation</button>` : ""}
+        ${!mSpec.directional ? `<div class="fdbs-orient-warn">This lead is omnidirectional (ring contacts). Switch to a directional lead in the <b>Leads</b> tab to steer segments.</div>` : ""}
         <div class="fdbs-row" style="flex-wrap:nowrap;">
           <span style="white-space:nowrap;flex-shrink:0;">Method</span>
           <div id="o-method-host" style="flex:1;min-width:0;max-width:255px;"></div>
@@ -3682,7 +3756,7 @@ function render({ model, el }) {
             ${ctRes?.isExtendedHu ? `<span class="fdbs-pill-badge ok">16-bit Ext-HU</span>` : ""}
             ${ctRes?.isDualMarker ? `<span class="fdbs-pill-badge ok">Dual-Marker 120°</span>` : ""}
           </div>
-          ${ctRes?.isDualMarker && ctRes.markerDisagreementDeg > 30 ? `<div class="fdbs-orient-warn" style="margin-top:4px;">The two markers give angles ${Math.round(ctRes.markerDisagreementDeg)}° apart, so treat this rotation as uncertain.${ctRes.polarAngleDeg > 45 ? " Marker reading is less reliable when the lead is tilted more than 45° from the scanner axis." : ""} To confirm it, use the Dual-Plane X-Ray method, or a CT with slices of 0.6 mm or less and the lead less than 45° from the scanner axis.</div>` : ""}
+          ${ctRes?.isDualMarker && ctRes.markerDisagreementDeg > 40 ? `<div class="fdbs-orient-warn" style="margin-top:4px;">The two markers give angles ${Math.round(ctRes.markerDisagreementDeg)}° apart, so treat this rotation as uncertain.${ctRes.polarAngleDeg > 45 ? " Marker reading is less reliable when the lead is tilted more than 45° from the scanner axis." : ""} To confirm it, use the Dual-Plane X-Ray method, or a CT with slices of 0.6 mm or less and the lead less than 45° from the scanner axis.</div>` : ""}
           ${ctRes?.isDualMarker && !mSpec.dualMarker ? `<div class="fdbs-orient-warn" style="margin-top:4px;">The CT shows two stacked markers, as on a Medtronic SenSight lead. Check the lead model in the <b>Leads</b> tab.</div>` : ""}
           ${ctRes?.layoutProb < 0.8 ? `<div class="fdbs-orient-warn" style="margin-top:4px;">It is unclear whether this lead has one marker or two (${Math.round(ctRes.layoutProb * 100)}% for the layout used).</div>` : ""}
           ${hasPostMRI ? `<div class="fdbs-orient-warn" style="margin-top:4px;">Post-op MRI susceptibility voids (~3–4 mm) obscure the sub-mm orientation marker. Use <b>Thin-Slice Post-op CT</b> or <b>Dual-Plane X-Ray</b> for true orientation.</div>` : ""}
@@ -3707,7 +3781,7 @@ function render({ model, el }) {
         ${isCTOrientMethod ? `
           <div class="fdbs-slider-row">
             <span title="Double-click slider to restore automatic 3D axial marker search">Marker ${hasManualDist ? "(lock)" : "(auto)"}</span>
-            <input type="range" id="o-mdist" min="7.5" max="16.5" step="0.25" value="${curDist}" title="Drag to lock manual marker distance (mm), or double-click to reset to Auto"/>
+            <input type="range" id="o-mdist" min="7.5" max="21" step="0.25" value="${curDist}" title="Drag to lock manual marker distance (mm), or double-click to reset to Auto"/>
             <span class="fdbs-val" id="o-mdist-v">${curDist.toFixed(2)}</span>
           </div>
           <div class="fdbs-row" style="gap:8px;">
@@ -3934,6 +4008,20 @@ function render({ model, el }) {
       });
       cfgCard.querySelector("#o-method-host").appendChild(methodSel.el);
 
+      cfgCard.querySelector("#o-match")?.addEventListener("click", () => {
+        const msgs = [];
+        for (const ld of leads) {
+          if (!ld.enabled) continue;
+          ld.modelManual = false;
+          matchLeadModel(ld);
+          const res = runCTOrient(ld);
+          msgs.push(`<b>${ld.label}</b>: ${leadMatchText(ld)} ${res ? `Rotation ${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}° (${res.confidence}%).` : "This lead has no orientation marker, so there is no rotation to read."}`);
+        }
+        orientState.status = msgs.join("<br/>") || "No enabled leads.";
+        updateAll(true);
+        renderSidebar();
+      });
+
       // Helper to run CT orientation on a lead
       const formatMethodShort = (m) =>
         m === "gantry_forward_rust" ? "3D Gantry Forward-CT"
@@ -3946,6 +4034,11 @@ function render({ model, el }) {
         if (!patient.ctVol || patient.postopModality !== "ct") return null;
         const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
         const ms = LEAD_MARKER_SPECS[targetLead.model] || { markerDistMm: 10.75 };
+        if (ms.directional === false) {
+          orientState.results[targetLead.id] = null;
+          targetLead.rotDeg = 0;
+          return null;
+        }
         const manualOverride = orientState.markerDistOverride[targetLead.id];
         const dist = manualOverride ?? (ms.markerDistMm || 10.75);
         const res = estimateLeadOrientationCT(patient.ctVol, mniToPost, targetLead, {
@@ -6010,6 +6103,10 @@ function render({ model, el }) {
     patient.leadRes = null;
     patient.isDemo = false;
     clearNative();
+    for (const ld of leads) {
+      leadMatch[ld.id] = null;
+      ld.modelManual = false;
+    }
     setViewMode("atlas");
     setContactsView(false);
     patient.mriToCtMat = mat4Identity();

@@ -8,6 +8,9 @@
 //!   3. `diode_v3_rust`: Multi-slice 3D Radon/Sinogram + Auto-Axial Peak Search + Huber Robust Streak Rejection
 //!   4. `diode_v2` & `com`: Fast Rust-accelerated implementations of standard CT DiODe v2 and CT COM
 
+use crate::lead_model::{self, LAYOUTS};
+use crate::leads::Mapping;
+use crate::marker_fit::{fit_markers, Frame, Markers};
 use crate::volume::{mat4_mul, mat4_invert, transform_pt, MemoryOrder, Volume, WarpField};
 
 #[derive(Clone, Copy, Debug)]
@@ -401,6 +404,7 @@ pub fn estimate_lead_orientation_ct_rust(
 ///   `0` = Auto-detect Single C/B-Marker vs Dual-Lobe SenSight Marker
 ///   `1` = Single C/B-Marker (Boston Vercise Cartesia / Abbott Infinity) — promotes to Dual only if overwhelming bimodal evidence
 ///   `2` = Dual 120-deg Triangular Marker (Medtronic SenSight B33005 / B33015)
+/// The bits above the lowest four hold how many mm longer the contact array is than on a 7.5 mm lead.
 pub fn estimate_lead_orientation_ct_ex_rust(
     ct_vol: &Volume,
     mni_to_ct: &[f64; 16],
@@ -860,6 +864,8 @@ fn estimate_gantry_forward_bayesian(
     warp_field_in: Option<&WarpField>,
     nudge_in: Option<&WarpNudge>,
 ) -> OrientationResult {
+    let beyond_mm = (lead_type_id >> 4) as f64;
+    let lead_type_id = lead_type_id & 15;
     let (dir_nom, u0_nom, v0_nom) = lead_orthonormal_basis(ring_deg, arc_deg);
 
     // Construct Exact Local Euclidean Native-CT Frame `euclid_mat` (O(3) rigid isometry in mm):
@@ -891,6 +897,8 @@ fn estimate_gantry_forward_bayesian(
         chord_vec[1] / chord_len,
         chord_vec[2] / chord_len,
     ];
+    // Read a longer lead from higher up, where its last contacts and marker sit as on the short model
+    let ct_tip0: [f64; 3] = std::array::from_fn(|k| ct_tip0[k] + beyond_mm * d_ct[k]);
 
     let m_anchor = [
         tip_in[0] + 10.0 * dir_nom[0],
@@ -972,9 +980,9 @@ fn estimate_gantry_forward_bayesian(
     let warp_field: Option<&WarpField> = None;
     let nudge: Option<&WarpNudge> = None;
     let marker_dist_mm = if lock_marker_dist {
-        marker_dist_mm_in * axial_scale_mni_to_ct
+        marker_dist_mm_in * axial_scale_mni_to_ct - beyond_mm
     } else {
-        marker_dist_mm_in
+        marker_dist_mm_in - beyond_mm
     };
 
     // 0. Local Distal Metal-Core 3D Axis Self-Refinement (`s in [-2.0 .. 17.5 mm]`, `r <= 3.6 mm`):
@@ -1115,7 +1123,7 @@ fn estimate_gantry_forward_bayesian(
                         + (tip_in[2] - mz) * dir[2];
                     let t_p05 = projs[projs.len() / 20] - 0.5;
                     // Blend smoothly if core endpoint shifted by > 1.2 mm due to nonlinear warp
-                    let t_tip = if (t_p05 - t_nom_tip).abs() > 1.2 {
+                    let t_tip = if beyond_mm == 0.0 && (t_p05 - t_nom_tip).abs() > 1.2 {
                         t_p05
                     } else {
                         t_nom_tip
@@ -1129,6 +1137,19 @@ fn estimate_gantry_forward_bayesian(
             }
         }
     }
+
+    // What the metal along the lead says: where the contacts end, and whether there is one marker or two
+    let seen = {
+        let start: [f64; 3] = std::array::from_fn(|k| tip[k] - beyond_mm * dir[k]);
+        lead_model::identify(ct_vol, &Mapping { matrix: mni_to_ct, warp: None, nudge: None }, start, dir)
+            .filter(|m| m.prob[m.best] >= 0.5 && m.r2 >= 0.97 && (LAYOUTS[m.best].top() - 7.5 - beyond_mm).abs() < 0.1)
+            .map(|m| (LAYOUTS[m.best].markers(), m.shift_mm))
+            .filter(|(marks, _)| !marks.is_empty())
+    };
+    if let (Some((_, shift)), true) = (&seen, beyond_mm > 0.0) {
+        tip = std::array::from_fn(|k| tip[k] + shift * dir[k]);
+    }
+    let lead_type_id = seen.as_ref().map_or(lead_type_id, |(marks, _)| marks.len() as u32);
 
     // 1. Native CT Gantry Polar Angle (using actual nonlinearly-warped distal CT world chord!) & Anisotropic Effective Resolution
     let ct_p0 = map_mni_to_ct_world(mni_to_ct, warp_field, nudge, tip[0], tip[1], tip[2]);
@@ -1507,7 +1528,7 @@ fn estimate_gantry_forward_bayesian(
     let eval_dual = if lock_marker_dist {
         lead_type_id == 2
     } else {
-        lead_type_id == 2 || (has_distinct_contacts && envelope_span_mm >= 3.85)
+        lead_type_id == 2 || (seen.is_none() && has_distinct_contacts && envelope_span_mm >= 3.85)
     };
 
     // 5. Build Local Native-CT Voxel Sub-Brick + 2x Supersampled 3D Gantry Forward-CT Grid
@@ -2409,7 +2430,7 @@ fn estimate_gantry_forward_bayesian(
     let mut far_streak_agg = [0.0f64; 72];
     let mut radar_prof = [0.0f64; 72];
 
-    let marker_disagreement_deg = chosen_3d.marker_disagreement_deg;
+    let mut marker_disagreement_deg = chosen_3d.marker_disagreement_deg;
     if is_dual_marker {
         // Proximal 1a (0 deg) + Distal 1b (+120 deg -> unrotate by -120 deg!)
         let rot_m120 = (-120.0f64).to_radians();
@@ -2520,7 +2541,7 @@ fn estimate_gantry_forward_bayesian(
     // 9. Multi-Level Directional Contact Trifoil (`Seg[1,2] - Ring[0,3]`, m=3) Decoding
     let mut trifoil_snr = 0.0f64;
     let mut trifoil_phase_rad = 0.0f64; // phase of 3*phi
-    if has_distinct_contacts {
+    if has_distinct_contacts && beyond_mm == 0.0 {
         let c_span = (s_c3_top - s_c0_bot).clamp(5.5, 9.5);
         let pitch = (c_span - 1.5) / 3.0; // ~2.0 mm for 0.5 mm spacing, ~3.0 mm for 1.5 mm spacing
         let s_lvl = [
@@ -2660,6 +2681,43 @@ fn estimate_gantry_forward_bayesian(
         }
     }
 
+    // Markers above clearly visible contacts: replace the slice-based reading by the joint fit, which follows a bent
+    // lead and the real extent of the markers.
+    let joint = if !lock_marker_dist
+        && (is_extended_hu && has_distinct_contacts && is_dual_marker || seen.is_some() && (is_extended_hu || is_clipped_12bit))
+    {
+        let at = |o: [f64; 3]| {
+            map_mni_to_ct_world(mni_to_ct, warp_field, nudge, tip[0] + o[0], tip[1] + o[1], tip[2] + o[2])
+        };
+        let s0 = match &seen {
+            Some((_, shift)) if beyond_mm == 0.0 => *shift,
+            Some(_) => 0.0, // the tip was already moved
+            None => 0.5 * (s_c0_bot + s_c3_top) - 3.75,
+        };
+        let (o, p) = (at([0.0; 3]), at(dir.map(|x| x * s0)));
+        let axis = |a: [f64; 3]| {
+            let q = at(a);
+            let e = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
+            let l = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt().max(1e-9);
+            e.map(|x| x / l)
+        };
+        let markers = match &seen {
+            Some(([(lo, hi)], _)) => Markers::Single { center: 0.5 * (lo + hi) - beyond_mm, len: hi - lo },
+            _ => Markers::SenSight,
+        };
+        fit_markers(ct_vol, &Frame { tip: p, d: axis(dir), u: axis(u0), v: axis(v0) }, markers, is_clipped_12bit.then_some(clip_hu))
+    } else {
+        None
+    };
+    if let Some(j) = &joint {
+        marker_disagreement_deg = j.disagreement_deg;
+        max_log_p = 0.0;
+        for i in 0..360 {
+            log_p[i] = j.posterior[i].max(1e-30).ln();
+            max_log_p = if i == 0 { log_p[0] } else { max_log_p.max(log_p[i]) };
+        }
+    }
+
     let mut sum_p = 0.0;
     for i in 0..360 {
         post_stat[i] = (log_p[i] - max_log_p).exp();
@@ -2685,7 +2743,8 @@ fn estimate_gantry_forward_bayesian(
     } else {
         0.0
     };
-    let final_deg = (wrap_deg_180((best_i as f64 - 180.0) + sub_deg) * 10.0).round() / 10.0;
+    let peak_deg = joint.as_ref().map_or((best_i as f64 - 180.0) + sub_deg, |j| j.angle_deg);
+    let final_deg = (wrap_deg_180(peak_deg) * 10.0).round() / 10.0;
     let alt_deg = (wrap_deg_180(final_deg + 180.0) * 10.0).round() / 10.0;
 
     // Nearest m=3 directional-contact trifoil branch to final_deg
@@ -2719,7 +2778,15 @@ fn estimate_gantry_forward_bayesian(
     // In simulated scans with known rotation the error is about a quarter of the disagreement. Above 30 degrees such
     // scans are rare: there the marker model itself fits poorly, so the disagreement counts more, up to half of it.
     let doubt = 0.25 + 0.25 * ((marker_disagreement_deg - 30.0) / 30.0).clamp(0.0, 1.0);
-    let sigma_sys_deg = sigma_sys_deg.hypot(doubt * marker_disagreement_deg);
+    let sigma_sys_deg = if joint.is_some() {
+        // Measured error with bent leads and marker outlines the fit does not know: 7 degrees on simulated scans, 10 on
+        // artificial lead tips added to a real scan, and hardly more when the markers disagree when read alone.
+        // Beyond 40 degrees something is wrong with the scan.
+        let doubt = 0.10 + 0.25 * ((marker_disagreement_deg - 40.0) / 50.0).clamp(0.0, 1.0);
+        9.5f64.hypot(nyquist_alias_deg).hypot(doubt * marker_disagreement_deg)
+    } else {
+        sigma_sys_deg.hypot(doubt * marker_disagreement_deg)
+    };
 
     let mut post_cal = [0.0f64; 360];
     let inv2sys2 = 1.0 / (2.0 * sigma_sys_deg * sigma_sys_deg);
@@ -2820,7 +2887,7 @@ fn estimate_gantry_forward_bayesian(
         polar_quality,
         confidence,
         uncertainty_deg: circ_std_deg.clamp(2.5, 85.0),
-        marker_dist_mm: (best_dist * 100.0).round() / 100.0,
+        marker_dist_mm: ((best_dist + beyond_mm) * 100.0).round() / 100.0,
         slice_size: 64,
         slice_fov_mm: 12.0,
         slice_u8,
@@ -2829,7 +2896,7 @@ fn estimate_gantry_forward_bayesian(
         antipodal_prob: (p_hemi90 * 1000.0).round() / 1000.0,
         trifoil_angle_deg: (best_tri_deg * 10.0).round() / 10.0,
         trifoil_snr: (trifoil_snr * 10.0).round() / 10.0,
-        model_r2: (chosen_3d.r2_best * 1000.0).round() / 1000.0,
+        model_r2: (joint.as_ref().map_or(chosen_3d.r2_best, |j| j.r2) * 1000.0).round() / 1000.0,
         is_extended_hu,
         is_dual_marker,
         marker_disagreement_deg: (marker_disagreement_deg * 10.0).round() / 10.0,

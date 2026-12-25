@@ -394,7 +394,7 @@ function render({ model, el }) {
   root.innerHTML = `
     <div class="fdbs-header">
       <div class="fdbs-brand">
-        ${lockupSVG(40, { small: true, cls: "fdbs-logo" })}
+        ${lockupSVG(40, { cls: "fdbs-logo", live: true })}
       </div>
       <div class="fdbs-toolbar">
         <div id="fdbs-preset-host"></div>

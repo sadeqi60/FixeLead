@@ -1,6 +1,6 @@
 // Page layout for reports: A4 pages with the FixelLead masthead, running text with numbered citations, tables,
 // figures and a reference list. Pages are Surfaces, so the preview, the PDF and the figure files are the same drawing.
-import { BRAND, MARK, MARK_SMALL, WORDMARK, lockup } from "./brand.js";
+import { BRAND, MARK, lockup } from "./brand.js";
 import { PT } from "./report_fonts.js";
 import { Surface } from "./report_surface.js";
 
@@ -64,7 +64,7 @@ export class ReportDoc {
   masthead() {
     const { s, meta } = this, H = 66;
     s.rect(-1, -1, PAGE.w + 2, H + 1, { fill: C.night }); // past the edge, so no hairline shows when printed
-    s.clip(-1, -1, PAGE.w + 2, H + 1, () => s.shapes(MARK, 137, -14, 1.5, "#212124", "#212124"));
+    s.clip(-1, -1, PAGE.w + 2, H + 0.6, () => s.shapes(MARK, 137, -14, 1.5, "#212124", "#212124"));
     drawLockup(s, PAGE.left - 0.8, 10.5, 11, "#ededed");
     s.text(meta.no ? `Report ${meta.no}` : "Report", PAGE.right, 17.4, { size: 8, font: "mono", color: "#a8a8ad", align: "right" });
     let size = 27;
@@ -331,8 +331,7 @@ export class ReportDoc {
 }
 
 function runningHead(s, title) {
-  s.shapes(MARK_SMALL, PAGE.left - 0.8, 10, 7 / 64, C.ink);
-  s.shapes(WORDMARK.shapes, PAGE.left + 6.6, 15.1, 3.4 / WORDMARK.cap, C.ink);
+  drawLockup(s, PAGE.left - 0.3, 8.7, 7.4, C.ink, true);
   s.text(title, PAGE.right, 15, { size: 8, color: C.muted, align: "right" });
   s.line(PAGE.left, 19.5, PAGE.right, 19.5, { stroke: C.line, width: 0.2 });
 }
@@ -389,8 +388,7 @@ export function figureSheet(fonts, f, meta) {
   let y = m + 8 + f.h + 6;
   cap.forEach((l, i) => s.text(l, m, y + i * 3.7, { size: 7.4, color: C.muted }));
   y += cap.length * 3.7 + 5.5;
-  s.shapes(MARK_SMALL, m - 0.4, y - 3.6, 5 / 64, C.ink);
-  s.shapes(WORDMARK.shapes, m + 5, y, 2.6 / WORDMARK.cap, C.ink);
+  drawLockup(s, m - 0.2, y - 4.6, 5.4, C.ink, true);
   s.text([meta.caseLabel, meta.date].filter(Boolean).join(" · "), W + m, y, { size: 6.8, color: C.muted, align: "right" });
   return s;
 }

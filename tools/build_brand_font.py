@@ -1,7 +1,7 @@
 """Builds the FixelLead display typeface from line skeletons.
 
-Every letter is one stroke width bent around the ring of the FixelLead mark, so titles and logo share the same
-geometry. Output: fixel_dbs_app/static/brand/FixelLeadDisplay.ttf. Needs only fontTools.
+Every letter is one stroke width bent around one ring. Report titles use it, here and in FixelFellow; the wordmark of
+the logo is drawn separately, in static/brand.js. Output: fixel_dbs_app/static/brand/FixelLeadDisplay.ttf. Needs only fontTools.
 
 A glyph is a list of closed contours. Contours may overlap: outer ones all run the same way and holes run the other
 way, which the nonzero fill rule of TrueType resolves.

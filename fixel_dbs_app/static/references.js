@@ -127,7 +127,7 @@ const SECTIONS = [
       e("jszip", "JSZip 3.10.1", "", "Report bundle. stuk.github.io/jszip", "MIT or GPL-3.0"),
       e("anywidget", "anywidget and marimo", "", "Notebook version of the app. anywidget.dev and marimo.io", "anywidget: MIT"),
       e("fonts", "IBM Plex", "", "Text and figures in the interface and the reports. github.com/IBM/plex", "SIL Open Font License 1.1"),
-      e("display_font", "FixelLead Display", "", "Headings and the logo. Drawn for FixelLead."),
+      e("display_font", "FixelLead Display", "", "Headings. Drawn for FixelLead and shared with FixelFellow. The logo uses letters from Outfit (SIL Open Font License 1.1)."),
       e("py", "NumPy, SciPy and scikit-image", "harris2020 virtanen2020 vanderwalt2014", "Used to build the atlas meshes."),
       e("nilearn", "nilearn", "abraham2014", "Supplied the MNI template file."),
       e("nibabel", "NiBabel and h5py", "", "Reading atlas files. nipy.org/nibabel and h5py.org"),
